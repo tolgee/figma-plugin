@@ -1,8 +1,0 @@
-.info {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  cursor: pointer;
-  z-index: 2;
-  color: var(--figma-color-text-primary);
-}
