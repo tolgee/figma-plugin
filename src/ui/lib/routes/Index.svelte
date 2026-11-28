@@ -21,6 +21,7 @@
   } from "$ui/lib/api/keyExistence";
   import { hasManualChange } from "$ui/lib/logic/manualChange";
   import { conflictText, textOfNode } from "$ui/lib/logic/pushDiff";
+  import { sourceTextSignature, type NodeGroup } from "$ui/lib/logic/groupNodes";
   import { hasRichFormat } from "$ui/lib/logic/icuParams";
   import { collectNamespaceNames } from "$ui/lib/logic/namespaces";
   import { formatKey, keyFormatUsesParents } from "$shared/keyFormat";
@@ -161,19 +162,24 @@
   // Exact filters applied by clicking a row marker — each narrows the list to a
   // precise set and shows as a removable chip, independent of the fuzzy search:
   //   • keyFilter  — conflict-warning click → every string on that exact key
-  //   • textFilter — duplicate-badge click  → every string with that exact text
+  //   • expandedGroup — count click → individual layers from that row
   let keyFilter = $state<{ ns: string | undefined; key: string } | null>(null);
-  let textFilter = $state<string | null>(null);
+  let expandedGroup = $state<{ text: string; ids: ReadonlySet<string> } | null>(null);
   function filterByKey(n: NodeInfo): void {
     keyFilter = { ns: n.ns, key: n.key };
-    textFilter = null;
+    expandedGroup = null;
     query = ""; // focus purely on the conflicting key
   }
-  function filterByText(n: NodeInfo): void {
-    textFilter = (n.characters ?? "").trim();
+  function expandGroup(group: NodeGroup): void {
+    expandedGroup = { text: group[0].characters, ids: new Set(group.map((n) => n.id)) };
     keyFilter = null;
-    query = ""; // focus purely on the identical strings
   }
+  $effect(() => {
+    const ids = expandedGroup?.ids;
+    if (ids && !nodesToShow.some((n) => ids.has(n.id))) {
+      expandedGroup = null;
+    }
+  });
 
   // The filter dot signals the list is being narrowed by a VIEW filter. Ignore
   // rules are deliberately excluded — they live in Settings, are static, and
@@ -221,8 +227,8 @@
       }
       if (n.isPlural) plural++;
       if (hasRichFormat(n)) formatted++;
-      const text = (n.characters ?? "").trim();
-      if (text) dupCounts.set(text, (dupCounts.get(text) ?? 0) + 1);
+      const text = n.characters;
+      dupCounts.set(text, (dupCounts.get(text) ?? 0) + 1);
       const k = (n.key ?? "").trim();
       if (k) {
         const id = `${n.ns ?? ""} ${k}`;
@@ -249,7 +255,7 @@
     const labelSeen = new Set<string>();
     const labels: string[] = [];
     for (const n of nodes) {
-      if ((dupCounts.get((n.characters ?? "").trim()) ?? 0) > 1) duplicateRows++;
+      if ((dupCounts.get(n.characters) ?? 0) > 1) duplicateRows++;
       const k = (n.key ?? "").trim();
       if (!k) continue;
       const id = `${n.ns ?? ""} ${k}`;
@@ -387,7 +393,7 @@
       if (nsFilter.size > 0 && !nsFilter.has(n.ns ?? "")) return false;
       // "Show only" — narrow to the one chosen subset.
       if (showOnly) {
-        const text = (n.characters ?? "").trim();
+        const text = n.characters;
         const k = (n.key ?? "").trim();
         const inSet =
           showOnly === "plural"
@@ -405,8 +411,7 @@
       // precise set (same key / same text), never fuzzy matches.
       if (keyFilter && !(n.key === keyFilter.key && n.ns === keyFilter.ns))
         return false;
-      if (textFilter !== null && (n.characters ?? "").trim() !== textFilter)
-        return false;
+      if (expandedGroup && !expandedGroup.ids.has(n.id)) return false;
       if (q) {
         const key = (n.ns ? `${n.ns}.${n.key}` : n.key).toLowerCase();
         if (!key.includes(q) && !(n.characters ?? "").toLowerCase().includes(q))
@@ -418,10 +423,6 @@
 
   const total = $derived(nodesToShow.length);
   const shown = $derived(filteredNodes.length);
-
-  // How many nodes in the WHOLE selection share each (trimmed) source string,
-  // so list rows can flag duplicates with a count badge. Pure frontend — a
-  // single pass over the already-loaded selection, no main-thread cost.
 
   // Manual-change flag (advanced string edited directly in Figma) for a
   // single row. Evaluated per VISIBLE row by the windowed list — the ICU
@@ -464,7 +465,7 @@
     for (const n of filteredNodes) {
       if (!selectedIds.has(n.id)) continue;
       list.push(n);
-      const text = (n.characters ?? "").trim();
+      const text = sourceTextSignature(n);
       if (n.connected) connectedCount++;
       else {
         // Unconnected node: track same-text for bulk connect; and whether it
@@ -552,10 +553,13 @@
     templateInput = "";
     selectedIds = new Set();
   }
-  function toggleOne(id: string): void {
+  function toggleGroup(group: NodeGroup): void {
     const next = new Set(selectedIds);
-    if (next.has(id)) next.delete(id);
-    else next.add(id);
+    const allSelected = group.every((node) => next.has(node.id));
+    for (const node of group) {
+      if (allSelected) next.delete(node.id);
+      else next.add(node.id);
+    }
     selectedIds = next;
   }
 
@@ -1217,7 +1221,7 @@
         </div>
       {/if}
 
-      {#if keyFilter || textFilter !== null || connection !== "all" || showOnly || nsFilter.size > 0}
+      {#if keyFilter || expandedGroup || connection !== "all" || showOnly || nsFilter.size > 0}
         <!-- Active view filters as removable chips (connection, the "show only"
              subset, plus the exact-key/text filters from marker clicks).
              Independent of the text search; each ✕ clears just that filter.
@@ -1228,9 +1232,9 @@
               {keyFilter.ns ? `${keyFilter.ns}.${keyFilter.key}` : keyFilter.key}
             </FilterChip>
           {/if}
-          {#if textFilter !== null}
-            <FilterChip clearLabel="Clear text filter" onclear={() => (textFilter = null)}>
-              "{textFilter}"
+          {#if expandedGroup}
+            <FilterChip clearLabel="Show grouped strings" onclear={() => (expandedGroup = null)}>
+              "{expandedGroup.text}"
             </FilterChip>
           {/if}
           {#if connection !== "all"}
@@ -1325,14 +1329,14 @@
         <NodeList
           nodes={filteredNodes}
           emptyText=""
-          duplicateCounts={stats.duplicateCounts}
+          grouped={expandedGroup === null}
           conflictCounts={stats.conflictCounts}
           getManualChange={manualChangeFor}
           {missingKeys}
-          onFilterText={filterByText}
+          onExpandGroup={expandGroup}
           onFilterKey={filterByKey}
           {selectedIds}
-          onToggleSelect={toggleOne}
+          onToggleSelect={toggleGroup}
           {namespaceNames}
         />
       </div>

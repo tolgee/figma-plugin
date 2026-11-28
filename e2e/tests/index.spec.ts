@@ -56,6 +56,59 @@ test.describe("Index view", () => {
     await expect(ui.getByPlaceholder("Key name")).toBeVisible();
   });
 
+  test("groups exact text, preserves draft keys, and connects all group members", async ({
+    page,
+  }) => {
+    const nodes = [
+      createTestNode({ text: "On the road", key: "first-draft", ns: "first-namespace" }),
+      createTestNode({ text: "On the road", key: "second-draft", ns: "second-namespace" }),
+      createTestNode({ text: "On the road ", key: "separate-draft" }),
+    ];
+    await page.goto(
+      hostUrl(SIGNED_IN, {
+        allNodes: nodes,
+        selectedNodes: nodes,
+        hasUserSelection: true,
+      }),
+    );
+    const ui = page.frameLocator(IFRAME_SELECTOR);
+    const keyInputs = ui.getByPlaceholder("Key name", { exact: true });
+    await expect(ui.getByPlaceholder("Mixed key names")).toBeVisible();
+    await expect(keyInputs).toHaveValue("separate-draft");
+
+    const showMembers = ui.getByRole("button", { name: "Show 2 grouped strings individually" });
+    const group = ui.getByRole("listitem").filter({ has: showMembers });
+    await group.getByPlaceholder("Mixed namespaces").fill("grouped-namespace");
+    await ui.getByRole("button", { name: "Create grouped-namespace" }).click();
+    await expect(group.getByPlaceholder("Add namespace…")).toHaveValue("grouped-namespace");
+
+    await showMembers.click();
+    await expect(keyInputs).toHaveCount(2);
+    await expect(keyInputs.nth(0)).toHaveValue("first-draft");
+    await expect(keyInputs.nth(1)).toHaveValue("second-draft");
+    await expect(ui.getByPlaceholder("Add namespace…").nth(0)).toHaveValue("grouped-namespace");
+    await expect(ui.getByPlaceholder("Add namespace…").nth(1)).toHaveValue("grouped-namespace");
+    await ui.getByRole("button", { name: "Show grouped strings" }).click();
+
+    const groupSelection = group.getByRole("button", { name: "Select 2 strings" });
+    await groupSelection.click();
+    await expect(groupSelection).toHaveAttribute("aria-pressed", "true");
+    await groupSelection.click();
+    await group.getByPlaceholder("Mixed key names").fill("shared-draft");
+    await expect(group.getByPlaceholder("Key name", { exact: true })).toHaveValue("shared-draft");
+    await group.getByRole("button", { name: "Connect to key" }).click();
+    await expect(ui.getByText("Connect 2 strings to one key")).toBeVisible();
+
+    await ui.getByPlaceholder("Search by string (key)…").fill("on-the-road-title");
+    const match = ui.getByRole("listitem").filter({ hasText: "on-the-road-title" }).first();
+    await match.getByRole("button", { name: "Connect", exact: true }).click();
+    await expect(group.getByRole("button", { name: "Disconnect" })).toBeVisible();
+    await expect(keyInputs).toHaveValue("separate-draft");
+
+    await showMembers.click();
+    await expect(ui.getByRole("button", { name: "Disconnect", exact: true })).toHaveCount(2);
+  });
+
   test("unauthenticated state shows sign-in prompt and Open Settings button", async ({
     page,
   }) => {

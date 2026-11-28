@@ -11,6 +11,7 @@
 
   type Props = {
     value: string; // "" = <none>
+    mixed?: boolean;
     onChange: (value: string) => void;
     /** Existing project namespaces (for the suggestions). */
     options?: string[];
@@ -20,6 +21,7 @@
   };
   let {
     value,
+    mixed = false,
     onChange,
     options = [],
     placeholder = "Add namespace…",
@@ -42,7 +44,7 @@
 
   // Show the raw typed text while focused; the selected value (or <none>) when
   // not. Keeps the field readable without forcing the user to retype.
-  const shown = $derived(focused ? inputValue : value || NONE);
+  const shown = $derived(focused ? inputValue : mixed ? "" : value || NONE);
 
   const trimmed = $derived(inputValue.trim());
   // Existing namespaces + an explicit "" (<none>), filtered by what's typed.
@@ -131,7 +133,7 @@
     bind:this={inputEl}
     {id}
     value={shown}
-    {placeholder}
+    placeholder={mixed ? "Mixed namespaces" : placeholder}
     class="h-7 w-full rounded border border-border bg-bg px-2 text-xs text-text transition-colors hover:border-text/30 focus:border-border-brand focus:outline-none placeholder:text-text-secondary/60"
     oninput={(e) => {
       inputValue = e.currentTarget.value;

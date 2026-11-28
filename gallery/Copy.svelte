@@ -137,8 +137,8 @@
       note: "Hover/aria text — Tooltip.Content, and StatusMarker / TooltipIconButton labels.",
       items: [
         {
-          text: "Click to filter identical strings",
-          where: "NodeListItem.svelte · duplicate-count badge",
+          text: "{n} layers share this text. Click to show them individually.",
+          where: "NodeListItem.svelte · grouped layer count",
         },
         {
           text: "This key is used by {n} strings with different text — only one will upload. Click to filter to them.",

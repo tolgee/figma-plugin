@@ -29,7 +29,8 @@
     const anchor = route.node;
     // `sel[0]` is guaranteed by the length check; the `?? anchor` only
     // satisfies `noUncheckedIndexedAccess` and never runs.
-    return sel.find((n) => n.id === anchor.id) ?? (sel.length === 1 ? (sel[0] ?? anchor) : anchor);
+    return sel.find((n) => n.id === anchor.id) ??
+      (!route.bulkNodes?.length && sel.length === 1 ? (sel[0] ?? anchor) : anchor);
   });
   // Bulk mode: connecting several (identical) strings at once. `targets` is the
   // full set the chosen key gets applied to — either the bulk list or just the

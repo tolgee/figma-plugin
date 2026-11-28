@@ -7,6 +7,7 @@
   import Input from "$ui/lib/components/ui/input.svelte";
   import { send, nextCorrelationId } from "$ui/lib/bus";
   import { queueNodeSave, cancelNodeSave } from "$ui/lib/logic/saveQueue";
+  import type { NodeGroup } from "$ui/lib/logic/groupNodes";
   import { hasRichFormat } from "$ui/lib/logic/icuParams";
   import * as DropdownMenu from "$ui/lib/components/ui/dropdown-menu";
   import * as Tooltip from "$ui/lib/components/ui/tooltip";
@@ -32,22 +33,21 @@
   import Checkbox from "$ui/lib/components/ui/checkbox.svelte";
 
   type Props = {
-    node: NodeInfo;
-    /** How many nodes in the selection share this node's source string. */
-    duplicateCount?: number;
-    /** Apply an exact-text filter to the list (duplicate-badge click). */
-    onFilterText?: () => void;
+    group: NodeGroup;
+    /** Show the members of this group individually. */
+    onExpandGroup?: () => void;
     /** Apply an exact-key filter to the list (conflict-warning click). */
     onFilterKey?: () => void;
     /** Bulk selection — the row's checkbox is always shown; these drive it. */
     selected?: boolean;
+    partiallySelected?: boolean;
     onToggleSelect?: () => void;
     /** How many strings share this node's key with DIFFERENT text (>1 = push
      *  conflict; only one uploads). Drives a clickable "filter to these" badge. */
     conflictCount?: number;
     /** Advanced string (plural/params/markup) edited directly in Figma so its
      *  canvas text diverged from the stored translation — resolve in details. */
-    manualChange?: boolean;
+    manualChangeNode?: NodeInfo;
     /** Connected, but its key no longer exists in the Tolgee project (deleted on
      *  the web) — the link is stale and shown as an error. */
     keyMissing?: boolean;
@@ -57,40 +57,48 @@
     namespaceNames?: string[];
   };
   let {
-    node,
-    duplicateCount = 1,
+    group,
     selected = false,
+    partiallySelected = false,
     onToggleSelect,
     conflictCount = 0,
-    manualChange = false,
+    manualChangeNode,
     keyMissing = false,
-    onFilterText,
+    onExpandGroup,
     onFilterKey,
     namespaceNames = [],
   }: Props = $props();
+  const node = $derived(group[0]);
+  const sharedKey = $derived(group.every((member) => member.key === node.key) ? node.key : null);
+  const defaultNamespace = $derived(appState.value.config?.namespace ?? "");
+  const nodeNamespace = $derived(node.ns ?? defaultNamespace);
+  const sharedNamespace = $derived(
+    group.every((member) => (member.ns ?? defaultNamespace) === nodeNamespace)
+      ? nodeNamespace
+      : null,
+  );
 
   // Local edit state for unconnected nodes. Connected nodes are read-only here
   // (deeper editing happens in StringDetails / Connect).
   let key = $state("");
   let ns = $state("");
+  let namespaceEdited = $state(false);
 
   // True while the user is typing in this row's key input — used to avoid
   // re-hydrating (and clobbering their edit) underneath them.
   let editing = $state(false);
 
-  // Re-hydrate the local key/ns inputs from the node's PERSISTED key / ns /
-  // connected. This mirrors external changes (bulk "Edit key name",
-  // connect/disconnect) immediately. Skipped while `editing` so live typing
-  // isn't overwritten. The prefill SUGGESTION is handled by the effect below.
+  // Re-hydrate from persisted group values after bulk edits or connection
+  // changes. While the key input has focus, keep the user's text intact.
   let hydratedSig = $state<string | null>(null);
 
   $effect(() => {
-    const n = node;
-    const sig = `${n.id} ${n.connected ? 1 : 0} ${n.key ?? ""} ${n.ns ?? ""}`;
+    const sig = JSON.stringify([node.id, node.connected, sharedKey, sharedNamespace]);
     if (sig === hydratedSig || editing) return;
     hydratedSig = sig;
-    key = n.key ?? "";
-    ns = n.ns ?? appState.value.config?.namespace ?? "";
+    key = sharedKey ?? "";
+    ns = sharedNamespace ?? "";
+    namespaceEdited = false;
   });
 
   // NOTE: the key PREFILL is no longer decided here. Rows are re-mounted by
@@ -123,12 +131,25 @@
 
   function handleKeyInput(e: Event): void {
     key = (e.currentTarget as HTMLInputElement).value;
-    scheduleSave();
+    if (group.length === 1) scheduleSave();
+    else {
+      const trimmedKey = key.trim();
+      for (const member of group) {
+        // Keep explicit namespaces, including one already queued by the picker.
+        const info: Partial<NodeInfo> = { key: trimmedKey };
+        if (member.ns === undefined && !namespaceEdited) info.ns = defaultNamespace;
+        queueNodeSave(member.id, info);
+      }
+    }
   }
 
   function handleNamespaceChange(v: string): void {
     ns = v;
-    scheduleSave();
+    namespaceEdited = true;
+    if (group.length === 1) scheduleSave();
+    else {
+      for (const member of group) queueNodeSave(member.id, { ns: ns.trim() });
+    }
   }
 
   // Reveal the node on the Figma canvas (scroll + zoom). Deliberately an
@@ -139,7 +160,7 @@
   }
 
   function openConnectView(): void {
-    appState.navigate({ name: "connect", node });
+    appState.navigate({ name: "connect", node, bulkNodes: group.length > 1 ? group : undefined });
   }
 
   // Quick disconnect straight from the list — clears the key mapping so the
@@ -147,15 +168,16 @@
   function disconnect(): void {
     // A debounced inline edit for this row may still be queued — drop it, or
     // its later flush would resurrect the key we're clearing right now.
-    cancelNodeSave(node.id);
+    for (const member of group) cancelNodeSave(member.id);
     send({
       type: "set-nodes-data",
       correlationId: nextCorrelationId(),
-      nodes: [
+      nodes: group.map((member) => ({
         // "" (not undefined) to actually CLEAR the namespace — undefined is
         // dropped by the bus's JSON round-trip, leaving the old ns behind.
-        { id: node.id, info: { key: "", ns: "", connected: false } },
-      ],
+        id: member.id,
+        info: { key: "", ns: "", connected: false },
+      })),
     });
   }
 
@@ -251,6 +273,27 @@
   }
 </script>
 
+{#snippet groupCount()}
+  {#if group.length > 1}
+    <Tooltip.Root>
+      <Tooltip.Trigger>
+        {#snippet child({ props })}
+          <button
+            {...props}
+            type="button"
+            aria-label={`Show ${group.length} grouped strings individually`}
+            class="shrink-0 text-xs text-text-secondary hover:underline"
+            onclick={onExpandGroup}
+          >({group.length})</button>
+        {/snippet}
+      </Tooltip.Trigger>
+      <Tooltip.Content side="bottom">
+        {group.length} layers share this text. Click to show them individually.
+      </Tooltip.Content>
+    </Tooltip.Root>
+  {/if}
+{/snippet}
+
 <li
   class="group flex items-start gap-1.5 border-b border-dashed border-border px-3 py-2.5 transition-colors last:border-b-0 hover:bg-text/[0.03]"
   onpointerenter={() => (interactive = true)}
@@ -265,13 +308,14 @@
       <span class="flex h-4 w-4 shrink-0 items-center justify-center">
         <button
           type="button"
-          aria-label="Select string"
-          aria-pressed={selected}
+          aria-label={group.length > 1 ? `Select ${group.length} strings` : "Select string"}
+          aria-pressed={partiallySelected ? "mixed" : selected}
           onclick={onToggleSelect}
           class="rounded-sm focus:outline-none"
         >
           <Checkbox
             checked={selected}
+            indeterminate={partiallySelected}
             class={selected
               ? ""
               : "opacity-50 transition-opacity group-hover:opacity-100"}
@@ -294,29 +338,6 @@
              Flagged like Plural so it's clear it shouldn't be edited raw. -->
         <Badge>Formatted</Badge>
       {/if}
-      {#if duplicateCount > 1}
-        <!-- Frontend-only duplicate flag: N layers in the selection share this
-             exact text. Click to search/filter to all of them. -->
-        <Tooltip.Root>
-          <Tooltip.Trigger>
-            {#snippet child({ props })}
-              <button
-                {...props}
-                type="button"
-                onclick={onFilterText}
-              >
-                <Badge
-                  class="gap-0.5 transition-colors hover:border-secondary hover:text-secondary"
-                >
-                  <Copy size={ICON.badge} />
-                  {duplicateCount}
-                </Badge>
-              </button>
-            {/snippet}
-          </Tooltip.Trigger>
-          <Tooltip.Content side="bottom">Click to filter identical strings</Tooltip.Content>
-        </Tooltip.Root>
-      {/if}
       {#if conflictCount > 1}
         <!-- Same key, different text → only the first uploads. A WARNING icon
              (not a key — the row already has a key glyph below, two keys read as
@@ -329,12 +350,12 @@
           <AlertTriangle size={ICON.marker} />
         </StatusMarker>
       {/if}
-      {#if manualChange}
+      {#if manualChangeNode}
         <!-- Stored translation diverged from the Figma canvas text (edited
              straight in Figma). Click to resolve in String details. -->
         <StatusMarker
           label="Advanced text format edited directly in Figma — its formatting may be lost. Open String details to resolve."
-          onclick={openStringDetails}
+          onclick={() => appState.navigate({ name: "stringDetails", node: manualChangeNode })}
         >
           <PenOff size={ICON.marker} />
         </StatusMarker>
@@ -384,6 +405,7 @@
               {/if}
             </Tooltip.Content>
           </Tooltip.Root>
+          {@render groupCount()}
           <!-- Namespace pill (own tooltip), incl. an explicit "<none>". Only
                shown when the project actually has namespaces enabled — with
                it off, the concept doesn't apply to anything the user sees,
@@ -414,6 +436,7 @@
           >
             {formatConnected(node)}
           </button>
+          {@render groupCount()}
           {#if auth.value.namespacesEnabled}
             <span><Badge>ns:{formatNamespace(node)}</Badge></span>
           {/if}
@@ -424,17 +447,19 @@
         <Input
           type="text"
           class="min-w-0 flex-1"
-          placeholder="Key name"
+          placeholder={sharedKey === null ? "Mixed key names" : "Key name"}
           value={key}
           oninput={handleKeyInput}
           onfocus={() => (editing = true)}
           onblur={() => (editing = false)}
         />
+        {@render groupCount()}
         {#if auth.value.namespacesEnabled}
           <!-- Namespace for the NEW key, prefilled with the default ("<none>"
                when unset). Editable per row. -->
           <NamespaceInput
             value={ns}
+            mixed={sharedNamespace === null && ns === ""}
             options={namespaceNames}
             onChange={handleNamespaceChange}
             class="w-[35%] shrink-0"
