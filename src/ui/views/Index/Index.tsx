@@ -97,10 +97,14 @@ export const Index = () => {
   const groupedSelection = useMemo(() => {
     const groups = new Map<string, NodeInfo[]>();
     selection.forEach((node) => {
-      const textKey = node.characters.trim();
       const groupKey = node.connected
-        ? `connected:${node.key}::${node.ns ?? ""}::${textKey}`
-        : `unconnected:${textKey}`;
+        ? JSON.stringify([
+            "connected",
+            node.key,
+            node.ns ?? "",
+            node.characters,
+          ])
+        : JSON.stringify(["unconnected", node.characters]);
       const group = groups.get(groupKey);
       if (group) {
         group.push(node);
@@ -112,7 +116,7 @@ export const Index = () => {
     return Array.from(groups.values())
       .map((nodes, index) => ({
         id: `group-${index}-${nodes[0]?.id ?? ""}`,
-        key: nodes[0]?.characters.trim() ?? "",
+        key: nodes[0]?.characters ?? "",
         nodes,
         duplicatesCount: nodes.length,
       }))

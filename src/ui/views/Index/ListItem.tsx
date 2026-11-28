@@ -1,6 +1,6 @@
 import { h } from "preact";
 import { useEffect, useMemo, useState } from "preact/hooks";
-import { useDebounce } from "use-debounce";
+import { useDebouncedCallback } from "use-debounce";
 import { NodeInfo } from "@/types";
 import { NodeRow } from "@/ui/components/NodeList/NodeRow";
 import { KeyInput } from "./KeyInput";
@@ -34,62 +34,63 @@ export const ListItem = ({
 }: Props) => {
   const nodeId = node?.id ?? "";
   const effectiveNodes = useMemo(
-    () =>
-      groupedNodes && groupedNodes.length > 0
-        ? groupedNodes
-        : [node],
+    () => (groupedNodes?.length ? groupedNodes : [node]),
     [groupedNodes, node]
   );
   const tolgeeConfig = useGlobalState((c) => c.config);
 
-  const prefilledKey = usePrefilledKey(
+  const { key: prefilledKey } = usePrefilledKey(
     nodeId,
     tolgeeConfig?.keyFormat ?? "",
-    tolgeeConfig?.variableCasing
+    tolgeeConfig?.variableCasing,
+    node.key
   );
 
-  const [keyName, setKeyName] = useState((node.key || prefilledKey.key) ?? "");
-  const [debouncedKeyName] = useDebounce(keyName, 300);
-
-  const defaultNamespace = useGlobalState((c) => c.config?.namespace);
-  const [namespace, setNamespace] = useState(node.ns ?? defaultNamespace);
+  const defaultNamespace = tolgeeConfig?.namespace;
+  const [editedKey, setEditedKey] = useState<string>();
+  const [editedNamespace, setEditedNamespace] = useState<string>();
+  const keyName = editedKey ?? (node.key || prefilledKey || "");
+  const namespace = editedNamespace ?? node.ns ?? defaultNamespace;
 
   const setNodesDataMutation = useSetNodesDataMutation();
 
   const { setRoute } = useGlobalActions();
 
-  useEffect(() => {
-    if (prefilledKey.key && !node.connected) {
-      setKeyName(prefilledKey.key);
-    }
-  }, [prefilledKey.key]);
+  const saveDraft = (
+    nodes: NodeInfo[],
+    key: string,
+    ns: string | undefined
+  ) => {
+    setNodesDataMutation.mutate({
+      nodes: nodes.map((current) => ({ ...current, key, ns })),
+    });
+  };
+  const saveKey = useDebouncedCallback(saveDraft, 300);
 
   useEffect(() => {
     if (node.connected) {
-      setKeyName(node.key || "");
-      setNamespace(node.ns ?? defaultNamespace);
+      saveKey.cancel();
+      setEditedKey(undefined);
+      setEditedNamespace(undefined);
     }
-  }, [node.connected, node.key, node.ns, defaultNamespace]);
+  }, [node.connected]);
 
-  // Debounced mutation: only update Figma nodes after user stops typing
   useEffect(() => {
-    const hasConnected = effectiveNodes.some((current) => current.connected);
-    if (hasConnected) {
-      return;
-    }
-    const shouldUpdate = effectiveNodes.some(
-      (current) => debouncedKeyName !== (current.key || "")
+    // Only apply defaults automatically when all nodes share the same draft.
+    const canApplyDefaults = effectiveNodes.every(
+      (current) =>
+        !current.connected && current.key === node.key && current.ns === node.ns
     );
-    if (shouldUpdate) {
-      setNodesDataMutation.mutate({
-        nodes: effectiveNodes.map((current) => ({
-          ...current,
-          key: debouncedKeyName,
-          ns: namespace,
-        })),
-      });
+    if (
+      editedKey === undefined &&
+      editedNamespace === undefined &&
+      canApplyDefaults &&
+      keyName &&
+      (keyName !== node.key || namespace !== node.ns)
+    ) {
+      saveDraft(effectiveNodes, keyName, namespace);
     }
-  }, [debouncedKeyName, namespace, effectiveNodes]);
+  }, [editedKey, editedNamespace, effectiveNodes, keyName, namespace]);
 
   const handleConnect = () => {
     setRoute("connect", { nodes: effectiveNodes });
@@ -106,42 +107,15 @@ export const ListItem = ({
     [loadedNamespaces, defaultNamespace]
   );
 
-  const handleKeyChange = () => (value: string) => {
-    setKeyName(value);
+  const handleKeyChange = (value: string) => {
+    setEditedKey(value);
+    saveKey(effectiveNodes, value, namespace);
   };
 
-  useEffect(() => {
-    const hasConnected = effectiveNodes.some((current) => current.connected);
-    if (hasConnected || !keyName) {
-      return;
-    }
-    const shouldUpdate = effectiveNodes.some(
-      (current) => current.ns !== namespace
-    );
-    if (shouldUpdate) {
-      setNodesDataMutation.mutate({
-        nodes: effectiveNodes.map((current) => ({
-          ...current,
-          key: keyName,
-          ns: namespace,
-        })),
-      });
-    }
-  }, [namespace, keyName, effectiveNodes]);
-
-  const handleNsChange = () => (value: string) => {
-    setNamespace(value);
-    setNodesDataMutation.mutate({
-      nodes: effectiveNodes.map((current) => ({
-        ...current,
-        key: keyName,
-        ns: value,
-      })),
-    });
-    effectiveNodes.forEach((current) => {
-      current.key = keyName;
-      current.ns = value;
-    });
+  const handleNsChange = (value: string) => {
+    saveKey.cancel();
+    setEditedNamespace(value);
+    saveDraft(effectiveNodes, keyName, value);
   };
 
   return (
@@ -150,7 +124,7 @@ export const ListItem = ({
       duplicatesCount={duplicatesCount}
       keyComponent={
         !node.connected && (
-          <KeyInput value={keyName || ""} onChange={handleKeyChange()} />
+          <KeyInput value={keyName} onChange={handleKeyChange} />
         )
       }
       nsComponent={
@@ -159,7 +133,7 @@ export const ListItem = ({
           <NamespaceSelect
             value={namespace ?? ""}
             namespaces={namespaces}
-            onChange={handleNsChange()}
+            onChange={handleNsChange}
             onRefresh={onRefreshNamespaces}
           />
         )
