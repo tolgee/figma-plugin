@@ -28,6 +28,7 @@
   } from "$ui/lib/components/ui";
   import NamespaceInput from "$ui/lib/components/ui/namespaceInput.svelte";
   import NodeListItem from "$ui/lib/components/domain/NodeListItem.svelte";
+  import type { NodeGroup } from "$ui/lib/logic/groupNodes";
   import SyncButton from "$ui/lib/components/domain/SyncButton.svelte";
   import ErrorBanner from "$ui/lib/components/domain/ErrorBanner.svelte";
   import Tolgee from "$ui/lib/components/icons/Tolgee.svelte";
@@ -303,6 +304,12 @@
     key: "",
     connected: false,
   });
+  const nliGroup: NodeGroup = [
+    nliUnconnected,
+    { ...nliUnconnected, id: "demo-group-2" },
+    { ...nliUnconnected, id: "demo-group-3" },
+  ];
+  let nliGroupExpanded = $state(false);
 </script>
 
 {#snippet section(title: string, children: import("svelte").Snippet)}
@@ -386,27 +393,32 @@
           <div class="flex flex-wrap gap-6">
             <div class="w-[300px]">
               <p class="mb-1 text-[11px] text-text-secondary">Unconnected (editable key)</p>
-              <ul><NodeListItem node={nliUnconnected} /></ul>
+              <ul><NodeListItem group={[nliUnconnected]} /></ul>
             </div>
             <div class="w-[300px]">
               <p class="mb-1 text-[11px] text-text-secondary">Connected (key + text in brand colour)</p>
-              <ul><NodeListItem node={nliConnected} /></ul>
+              <ul><NodeListItem group={[nliConnected]} /></ul>
             </div>
             <div class="w-[300px]">
               <p class="mb-1 text-[11px] text-text-secondary">Empty text</p>
-              <ul><NodeListItem node={nliEmpty} /></ul>
+              <ul><NodeListItem group={[nliEmpty]} /></ul>
             </div>
             <div class="w-[300px]">
               <p class="mb-1 text-[11px] text-text-secondary">
-                Duplicate (same text N× in selection — click to filter)
+                Grouped layers
               </p>
               <ul>
-                <NodeListItem
-                  node={nliUnconnected}
-                  duplicateCount={3}
-                  onSearch={() => {}}
-                />
+                {#if nliGroupExpanded}
+                  {#each nliGroup as node (node.id)}
+                    <NodeListItem group={[node]} />
+                  {/each}
+                {:else}
+                  <NodeListItem group={nliGroup} onExpandGroup={() => (nliGroupExpanded = true)} />
+                {/if}
               </ul>
+              {#if nliGroupExpanded}
+                <Button size="sm" onclick={() => (nliGroupExpanded = false)}>Regroup layers</Button>
+              {/if}
             </div>
           </div>
         </Tooltip.Provider>
