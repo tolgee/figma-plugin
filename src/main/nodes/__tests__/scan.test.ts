@@ -314,6 +314,22 @@ describe("findTaggedTextNodes", () => {
 
     expect(tagged).toHaveLength(225);
   });
+
+  it("gives Figma a turn on directly tagged and plain texts too, not only on probed ones", async () => {
+    // Review #108: only the probe branch reached the yield check, so a page
+    // of directly tagged / plain texts ran its whole loop without a break.
+    const tagged = Array.from({ length: 30 }, (_, i) => makeTextNode(`1:${i}`));
+    const plain = Array.from({ length: 30 }, (_, i) => makeTextNode(`2:${i}`));
+    const { page } = makePage([...tagged, ...plain], tagged);
+    const timeout = vi.spyOn(globalThis, "setTimeout");
+
+    // Budget 0 → every node is past the budget, so every node must yield.
+    const found = await findTaggedTextNodes(page, 0);
+
+    expect(found).toHaveLength(30);
+    expect(timeout.mock.calls.filter((c) => c[1] === 0).length).toBeGreaterThanOrEqual(60);
+    timeout.mockRestore();
+  });
 });
 
 describe("collectConnectedKeyRefs", () => {

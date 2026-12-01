@@ -4,10 +4,10 @@
   import { auth } from "$ui/lib/stores/auth.svelte";
   import { send, on, nextCorrelationId } from "$ui/lib/bus";
   import { createIdleTimeout } from "$ui/lib/busRequest";
-  import { Button, Card, CheckboxField, Label, Message, ProgressBar, Select } from "$ui/lib/components/ui";
-  import * as Dialog from "$ui/lib/components/ui/dialog";
+  import { Card, CheckboxField, Label, Message, ProgressBar, Select } from "$ui/lib/components/ui";
+  import CopyMemoryDialog from "$ui/lib/components/domain/CopyMemoryDialog.svelte";
+  import { createMemoryGuard } from "$ui/lib/logic/memoryGuard.svelte";
   import { requestCopyPreflight } from "$ui/lib/api/copyPreflight";
-  import { copyMemoryWarning } from "$ui/lib/logic/copyGuard";
   import * as Tooltip from "$ui/lib/components/ui/tooltip";
   import ViewHeader from "$ui/lib/components/domain/ViewHeader.svelte";
   import ViewFooter from "$ui/lib/components/domain/ViewFooter.svelte";
@@ -170,36 +170,12 @@
     });
   }
 
-  // ---- Memory guard ---------------------------------------------------------
-  let memoryWarning = $state<string | null>(null);
-  let warningAccepted = false;
-
-  /** `true` = go ahead; `false` = the warning dialog is up (or sizing failed
-   *  closed — then it proceeds, the guard must never block a copy by itself). */
-  async function passesMemoryGuard(): Promise<boolean> {
-    if (warningAccepted) return true;
-    try {
-      const size = await requestCopyPreflight();
-      const warning = copyMemoryWarning({ ...size, recreate: false });
-      if (!warning) return true;
-      memoryWarning = warning;
-      return false;
-    } catch (e) {
-      console.warn("[tolgee] copy preflight skipped:", e);
-      return true;
-    }
-  }
-
-  function continuePastWarning(): void {
-    memoryWarning = null;
-    warningAccepted = true;
-    void start();
-  }
+  // ---- Memory guard (see `memoryGuard.svelte.ts`) ----------------------------
+  const memoryGuard = createMemoryGuard({ recreate: false, preflight: requestCopyPreflight });
 
   async function start(): Promise<void> {
     errorMsg = null;
-    if (!(await passesMemoryGuard())) return;
-    warningAccepted = false;
+    if (!(await memoryGuard.passes())) return;
 
     if (mode === "keys") {
       stage = "creating";
@@ -324,7 +300,7 @@
 
   // ---- UI flags -------------------------------------------------------------
 
-  const isBusy = $derived(stage === "creating" || stage === "fetching");
+  const isBusy = $derived(stage === "creating" || stage === "fetching" || memoryGuard.checking);
   const canSubmit = $derived(
     !isBusy && (mode === "keys" || selectedLangs.length > 0),
   );
@@ -446,22 +422,4 @@
   />
 </div>
 
-<!-- Memory guard (see `copyGuard.ts`): a very large page that already has
-     copies in this file may push Figma over its per-file memory budget —
-     which once put the test file into recovery mode mid-copy. Asked BEFORE
-     anything is cloned; "Continue anyway" re-runs the action unguarded. -->
-<Dialog.Root
-  open={memoryWarning !== null}
-  onOpenChange={(open) => {
-    if (!open) memoryWarning = null;
-  }}
->
-  <Dialog.Content class="max-w-sm">
-    <Dialog.Title class="text-sm font-semibold text-text">Large file</Dialog.Title>
-    <p class="mt-2 whitespace-pre-line text-xs text-text-secondary">{memoryWarning}</p>
-    <div class="mt-4 flex justify-end gap-2">
-      <Button variant="outline" size="sm" onclick={() => (memoryWarning = null)}>Cancel</Button>
-      <Button size="sm" onclick={continuePastWarning}>Create copy</Button>
-    </div>
-  </Dialog.Content>
-</Dialog.Root>
+<CopyMemoryDialog guard={memoryGuard} confirmLabel="Create copy" onConfirm={() => void start()} />

@@ -1,7 +1,6 @@
 <script lang="ts">
   import { createQuery, useQueryClient } from "@tanstack/svelte-query";
   import { noteKeysPushed } from "$ui/lib/api/keyIndex";
-  import { effectiveNs } from "$ui/lib/api/keyExistence";
   import type { FrameScreenshot, NodeInfo, TolgeeConfig } from "$shared/types";
   import { ICON } from "$shared/iconSizes";
   import { appState } from "$ui/lib/stores/app.svelte";
@@ -26,6 +25,7 @@
     buildConnectBackUpdates,
     defaultResolutions,
     fetchCanonicalAfterPush,
+    pushedIndexTexts,
     resolutionKey,
     submitBigMeta,
     submitPush,
@@ -605,17 +605,21 @@
     ]) {
       void qc.invalidateQueries({ queryKey });
     }
-    // The key index (Connect / auto-connect): patch in the texts this push
-    // changed and let the next Connect top the NEW keys up with one request —
-    // not a full reload per push, which ate the shared rate-limit budget.
+    // The key index (Connect / auto-connect): patch in the texts Tolgee now
+    // holds for the pushed keys and let the next Connect top the NEW keys up
+    // with one request — not a full reload per push, which ate the shared
+    // rate-limit budget. Tolgee's text, not the canvas text: a key kept on a
+    // conflict still has the server's text. No canonical read-back → nothing
+    // is patched (the index reloads on schedule).
     noteKeysPushed(
       qc,
-      snapshot.connectedNodes.map((n) => ({
-        name: n.key,
-        namespace: effectiveNs(n.ns, hasNamespacesEnabled) ?? null,
-        text: textOfNode(n),
-      })),
-      language || undefined,
+      {
+        apiUrl: auth.value.apiUrl,
+        projectId: auth.value.projectId ?? null,
+        language: language || undefined,
+        branch: branch || undefined,
+      },
+      pushedIndexTexts(snapshot.connectedNodes, canonical, hasNamespacesEnabled),
     );
     // Re-pull the project's namespaces: this push may have created a brand-new
     // one server-side, and the namespace picker (Index rows / bulk "Set

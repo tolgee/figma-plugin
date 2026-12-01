@@ -16,6 +16,7 @@
   import { nsKeyIndex } from "$shared/keyIndex";
   import {
     type ConnectedKey,
+    fetchKeysInfo,
     fetchMissingKeys,
     connectedKeySig,
     effectiveNs,
@@ -38,7 +39,7 @@
   import { keyContextForNode } from "$ui/lib/logic/prefillKey";
   import { cancelNodeSave } from "$ui/lib/logic/saveQueue";
   import { runWithConcurrency } from "$ui/lib/logic/asyncPool";
-  import { autoConnectSkipHint } from "$ui/lib/logic/autoConnectHint";
+  import { autoConnectConfirmHint, autoConnectSkipHint } from "$ui/lib/logic/autoConnectHint";
 
   // Every bulk write below is the user's NEWER intent for its target rows —
   // drop any still-queued debounced inline edits for them so a later flush
@@ -736,7 +737,10 @@
       }
       // "namespace" scope → only keys in this string's own namespace.
       exact = candidates.filter((r) => scope === "all" || (r.namespace ?? "") === ns);
-      const only = exact.length === 1 ? exact[0] : undefined;
+      // A single exact match on an INCOMPLETE fuzzy page proves nothing —
+      // another exact key may sit past the page (review #108), so it is
+      // reported instead of connected.
+      const only = exact.length === 1 && !truncated ? exact[0] : undefined;
       if (only) {
         for (const n of nodes) matches.push({ node: n, r: only });
       } else {
@@ -761,9 +765,11 @@
     }
 
     // The index can be minutes old — a key deleted in Tolgee since would still
-    // be offered as an exact match and get connected. Confirm the matched keys
-    // still exist with ONE request (the same `keys/info` check the list runs
-    // for connected keys) before anything is written.
+    // be offered as an exact match and get connected, and a key whose text
+    // was edited since would still match its OLD text (review #108). Confirm
+    // both with ONE request (the same `keys/info` check the list runs for
+    // connected keys, now also returning the current texts) before anything
+    // is written.
     let confirmed = matches;
     if (exactIndex && matches.length > 0) {
       const nsEnabled = auth.value.namespacesEnabled;
@@ -773,34 +779,41 @@
       for (const m of matches) {
         distinct.set(sigOf(m.r), { name: m.r.name, ns: m.r.namespace ?? undefined });
       }
-      const missing = await fetchMissingKeys(
+      const baseLang = auth.value.baseLanguage || undefined;
+      const languageTags = [...new Set([lang, baseLang].filter((t): t is string => Boolean(t)))];
+      const info = await fetchKeysInfo(
         client,
         [...distinct.values()],
         branch || "",
-        lang,
+        languageTags,
         nsEnabled,
       );
       if (matchCancelled) {
         matching = false;
         return;
       }
-      if (missing.size > 0) {
+      // `null` = the check itself failed → fail-safe, keep the matches as
+      // before (never block auto-connect on a transient error).
+      if (info) {
         confirmed = [];
         const reported = new Set<string>();
         for (const m of matches) {
-          if (!missing.has(sigOf(m.r))) {
+          const sig = sigOf(m.r);
+          const text = textOfNode(m.node).trim();
+          const hint = autoConnectConfirmHint({
+            text,
+            keyName: m.r.name,
+            missing: info.missing.has(sig),
+            currentTexts: info.texts.get(sig),
+          });
+          if (!hint) {
             confirmed.push(m);
             continue;
           }
-          const text = textOfNode(m.node).trim();
           const ns = m.node.ns ?? "";
           if (reported.has(`${ns}\0${text}`)) continue;
           reported.add(`${ns}\0${text}`);
-          notConnected.push({
-            text,
-            ns,
-            hint: "This key was deleted in Tolgee — create it again or connect it manually.",
-          });
+          notConnected.push({ text, ns, hint });
         }
       }
     }

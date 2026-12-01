@@ -170,7 +170,12 @@ export function rankKeySearch(
  * - every line-break spelling (`<br>`, `<br/>`, `<br />`, `<br></br>`, a real
  *   newline) is one break, and spaces around a break don't matter;
  * - tag names ignore case and attributes (`<B class="x">` ≡ `<b>`);
- * - runs of spaces / non-breaking spaces count as one; case is ignored.
+ * - runs of spaces / non-breaking spaces count as one.
+ *
+ * Letter case COUNTS (review #108): auto-connect writes the key's text back
+ * onto the layer, so "Save" must not take a "SAVE" key, and ICU argument
+ * names are case-sensitive — `{userName}` and `{username}` are different
+ * parameters. Only tag NAMES ignore case (`<B>` ≡ `<b>`).
  */
 export function canonicalFormatted(s: string | undefined | null): string {
   return (s ?? "")
@@ -180,8 +185,7 @@ export function canonicalFormatted(s: string | undefined | null): string {
     )
     .replace(/[ \t ]*\r?\n[ \t ]*/g, "\n")
     .replace(/[ \t ]+/g, " ")
-    .trim()
-    .toLowerCase();
+    .trim();
 }
 
 /** Same text for auto-connect purposes (see `canonicalFormatted`). */

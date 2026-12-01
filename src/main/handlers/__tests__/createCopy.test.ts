@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { TOLGEE_NODE_INFO, TOLGEE_PLUGIN_CONFIG_NAME } from "$shared/constants";
 import {
   checkCopyStaleness,
+  copyKeyLabel,
   copyPreflight,
   createCopy,
   removeExistingCopyPages,
@@ -927,5 +928,15 @@ describe("copyPreflight", () => {
     for (const p of [keysCopy, frCopy, userPage, otherSource]) {
       expect(p.loadAsync).not.toHaveBeenCalled();
     }
+  });
+});
+
+describe("copyKeyLabel", () => {
+  it("shows ns.key only when namespaces are on — one rule for every copy flow", () => {
+    // Review #108: Create, Recreate and Update changed each had their own copy
+    // of this rule; now they share it, so their labels can't drift apart.
+    expect(copyKeyLabel({ key: "save", ns: "web" }, true)).toBe("web.save");
+    expect(copyKeyLabel({ key: "save", ns: "web" }, false)).toBe("save");
+    expect(copyKeyLabel({ key: "save", ns: undefined }, true)).toBe("save");
   });
 });

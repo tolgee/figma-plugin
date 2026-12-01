@@ -1,5 +1,4 @@
 import { attachBus, on, send } from "$main/bus";
-import { createCopyStalenessCache } from "$main/copyStalenessCache";
 import { updateCopyFrames } from "$main/handlers/copyFrames";
 import { POST_CLONE_YIELD_BUDGET_MS } from "$main/nodes/yield";
 import {
@@ -334,10 +333,6 @@ on("request-page-connected-keys", async (msg) => {
   send({ type: "page-connected-keys-result", correlationId: msg.correlationId, keys });
 });
 
-// See `copyStalenessCache.ts`: one-shot "fresh" answers for pages a copy run
-// just built — nothing else is remembered.
-const stalenessCache = createCopyStalenessCache();
-
 on("set-nodes-data", async (msg) => {
   const result = await setNodesData(msg.nodes, (done, total) => {
     send({
@@ -448,7 +443,6 @@ on("create-copy", async (msg) => {
   // asked to ignore shouldn't have its text overwritten just because it's
   // being copied instead of downloaded to.
   const settings = await readMergedConfig();
-  stalenessCache.clear();
   const result =
     msg.mode === "keys"
       ? await createCopy(
@@ -469,9 +463,6 @@ on("create-copy", async (msg) => {
           },
           settings,
         );
-  // The pages this run just built match their source by construction — the
-  // first staleness check on them must not cost a scan of two huge pages.
-  if (result.ok) stalenessCache.seedFresh(result.createdPageIds);
   send({
     type: "create-copy-result",
     correlationId: msg.correlationId,
@@ -485,7 +476,6 @@ on("create-copy", async (msg) => {
 
 on("update-copy-frames", async (msg) => {
   const settings = await readMergedConfig();
-  stalenessCache.clear();
   const result = await updateCopyFrames(
     {
       correlationId: msg.correlationId,
@@ -495,8 +485,6 @@ on("update-copy-frames", async (msg) => {
     },
     settings,
   );
-  // The page now matches its source by construction (per the frame diff).
-  if (result.ok) stalenessCache.seedFresh([figma.currentPage.id]);
   send({
     type: "create-copy-result",
     correlationId: msg.correlationId,
@@ -517,13 +505,17 @@ on("request-copy-staleness", async (msg) => {
   // A throw here would otherwise vanish (the main bus doesn't wrap handlers)
   // and the UI would wait forever with no banner and no trace — the check
   // must ALWAYS answer, even if only with the failure reason.
-  let result: CopyStalenessResult | null = stalenessCache.take(figma.currentPage.id);
-  if (!result) {
-    try {
-      result = await checkCopyStaleness(figma.currentPage);
-    } catch (err) {
-      result = { ok: false, error: err instanceof Error ? err.message : String(err) };
-    }
+  //
+  // Always a real check, never a remembered answer: a "this copy is fresh"
+  // seed left by Create/Recreate/Update changed was read only on the NEXT
+  // check — possibly after the user edited the source page — and hid the
+  // banner (review #108). The UI already hides the banner itself right after
+  // its own successful Update/Recreate, so nothing needs remembering here.
+  let result: CopyStalenessResult;
+  try {
+    result = await checkCopyStaleness(figma.currentPage);
+  } catch (err) {
+    result = { ok: false, error: err instanceof Error ? err.message : String(err) };
   }
   send({
     type: "copy-staleness-result",

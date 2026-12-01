@@ -233,15 +233,11 @@ describe("noteKeysPushed (after a push)", () => {
     const otherLang = { ...params, language: "en" };
     qc.setQueryData(keyIndexQueryKey(otherLang), [{ ...k(1), translation: "en 1" }]);
 
-    noteKeysPushed(
-      qc,
-      [
-        { name: "key1", namespace: null, text: "Nový" },
-        { name: "key2", namespace: "api", text: "Dva" },
-        { name: "key2", namespace: null, text: "wrong namespace" },
-      ],
-      "cs",
-    );
+    noteKeysPushed(qc, { ...params, branch: undefined }, [
+      { name: "key1", namespace: null, text: "Nový" },
+      { name: "key2", namespace: "api", text: "Dva" },
+      { name: "key2", namespace: null, text: "wrong namespace" },
+    ]);
 
     const cs = qc.getQueryData<KeySearchResult[]>(keyIndexQueryKey(params));
     expect(cs?.map((x) => x.translation)).toEqual(["Nový", "Dva"]);
@@ -265,6 +261,43 @@ describe("noteKeysPushed (after a push)", () => {
     // Forced once only — back to the throttle afterwards.
     await topUpKeyIndex(qc, client, params, () => loadedAt + 2_000);
     expect(mock).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("noteKeysPushed — scope", () => {
+  it("patches only the index of the server, project and branch the push went to", () => {
+    // Review #108: the same key name in another project (or branch, or
+    // server) is a different key — a push to one must not rewrite the other.
+    const qc = new QueryClient();
+    const base = { apiUrl: "https://app.tolgee.io", projectId: 11, language: "cs" };
+    const target = { ...base, branch: "feature" };
+    const otherProject = { ...base, projectId: 12, branch: "feature" };
+    const otherBranch = { ...base, branch: "main" };
+    const otherServer = { ...base, apiUrl: "https://tolgee.example.com", branch: "feature" };
+    for (const p of [target, otherProject, otherBranch, otherServer]) {
+      qc.setQueryData(keyIndexQueryKey(p), [k(1)]);
+    }
+
+    noteKeysPushed(qc, target, [{ name: "key1", namespace: null, text: "Nový" }]);
+
+    const text = (p: typeof target) =>
+      qc.getQueryData<KeySearchResult[]>(keyIndexQueryKey(p))?.[0]?.translation;
+    expect(text(target)).toBe("Nový");
+    expect(text(otherProject)).toBe(k(1).translation);
+    expect(text(otherBranch)).toBe(k(1).translation);
+    expect(text(otherServer)).toBe(k(1).translation);
+  });
+
+  it("patches nothing when the caller has no Tolgee text for a key", () => {
+    // Push.svelte passes only keys it re-read from Tolgee after the push — a
+    // kept conflict or a failed read-back leaves the cached text untouched.
+    const qc = new QueryClient();
+    const p = { apiUrl: "https://app.tolgee.io", projectId: 11, language: "cs" };
+    qc.setQueryData(keyIndexQueryKey(p), [k(1)]);
+    noteKeysPushed(qc, { ...p, branch: undefined }, []);
+    expect(qc.getQueryData<KeySearchResult[]>(keyIndexQueryKey(p))?.[0]?.translation).toBe(
+      k(1).translation,
+    );
   });
 });
 

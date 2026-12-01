@@ -1,3 +1,5 @@
+import { sameFormattedText } from "$ui/lib/logic/keySearchRank";
+
 /**
  * Why "Auto-connect by exact match" left a string unconnected — the hint
  * shown next to it in the result dialog.
@@ -15,7 +17,13 @@ export function autoConnectSkipHint(input: {
   /** The fuzzy fallback page was full, so the search may have missed keys. */
   truncated: boolean;
 }): string | null {
-  if (input.matchCount === 1) return null;
+  if (input.matchCount === 1) {
+    // One exact match on an incomplete fuzzy page: there may be another one
+    // past it, so it isn't connected (review #108).
+    return input.truncated
+      ? "Couldn't check every similar key — open Connect to search for it."
+      : null;
+  }
   if (input.matchCount > 1) {
     return "Several keys match this text exactly — open Connect to pick one.";
   }
@@ -30,4 +38,30 @@ export function autoConnectSkipHint(input: {
     return "Couldn't check every similar key — open Connect to search for it.";
   }
   return "No exact match in Tolgee — create the key or connect it manually.";
+}
+
+/**
+ * Re-check of one auto-connect match against what Tolgee says RIGHT NOW (the
+ * `keys/info` answer), before anything is written. `null` = connect it.
+ * The index the match came from can be minutes old: the key may have been
+ * deleted, or its text edited, since (review #108).
+ */
+export function autoConnectConfirmHint(input: {
+  /** The layer's text. */
+  text: string;
+  keyName: string;
+  /** The key no longer exists. */
+  missing: boolean;
+  /** Its current texts per checked language; `undefined` = not known. */
+  currentTexts: Record<string, string | undefined> | undefined;
+}): string | null {
+  if (input.missing) {
+    return "This key was deleted in Tolgee — create it again or connect it manually.";
+  }
+  const current = input.currentTexts;
+  if (!current) return null;
+  // The index also matches a text equal to the key NAME — still valid.
+  if (sameFormattedText(input.text, input.keyName)) return null;
+  if (Object.values(current).some((t) => sameFormattedText(input.text, t))) return null;
+  return "This key's text changed in Tolgee — open Connect to check it.";
 }

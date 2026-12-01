@@ -52,8 +52,40 @@ export async function fetchMissingKeys(
   languageTag: string | undefined,
   namespacesEnabled: boolean,
 ): Promise<Set<string>> {
+  const info = await fetchKeysInfo(
+    client,
+    keys,
+    branch,
+    languageTag ? [languageTag] : [],
+    namespacesEnabled,
+  );
+  return info?.missing ?? new Set();
+}
+
+/** What `fetchKeysInfo` learned: which asked-for keys are gone, and the
+ *  current texts (per requested language) of the ones that exist. */
+export type KeysInfo = {
+  missing: Set<string>;
+  texts: Map<string, Record<string, string | undefined>>;
+};
+
+/**
+ * The same single `POST /keys/info` as `fetchMissingKeys`, also returning the
+ * CURRENT translation text of every found key in `languageTags`. Auto-connect
+ * uses it to confirm a match against Tolgee's text right now, not the
+ * minutes-old index (review #108) — at no extra request. `null` on a request
+ * error: callers keep their own fail-safe behaviour.
+ */
+export async function fetchKeysInfo(
+  client: TolgeeClient,
+  keys: ConnectedKey[],
+  branch: string,
+  languageTags: string[],
+  namespacesEnabled: boolean,
+): Promise<KeysInfo | null> {
   const missing = new Set<string>();
-  if (keys.length === 0) return missing;
+  const texts = new Map<string, Record<string, string | undefined>>();
+  if (keys.length === 0) return { missing, texts };
 
   const { data, error } = await client.POST("/v2/projects/keys/info", {
     params: { query: { branch: branch || undefined } },
@@ -63,18 +95,21 @@ export async function fetchMissingKeys(
         namespace: effectiveNs(k.ns, namespacesEnabled),
       })),
       // Existence doesn't depend on a language, but the endpoint requires the
-      // field; send one when we have it, else an empty list.
-      languageTags: languageTag ? [languageTag] : [],
+      // field; the texts come back only for the tags listed here.
+      languageTags,
     },
   });
-  if (error || !data) return missing; // fail-safe: never flag on error
+  if (error || !data) return null; // fail-safe: never flag on error
 
-  const present = new Set(
-    (data._embedded?.keys ?? []).map((k) => connectedKeySig(k.namespace, k.name)),
-  );
+  for (const k of data._embedded?.keys ?? []) {
+    const sig = connectedKeySig(k.namespace, k.name);
+    const byLang: Record<string, string | undefined> = {};
+    for (const tag of languageTags) byLang[tag] = k.translations?.[tag]?.text;
+    texts.set(sig, byLang);
+  }
   for (const k of keys) {
     const sig = connectedKeySig(effectiveNs(k.ns, namespacesEnabled), k.name);
-    if (!present.has(sig)) missing.add(sig);
+    if (!texts.has(sig)) missing.add(sig);
   }
-  return missing;
+  return { missing, texts };
 }

@@ -50,6 +50,10 @@ export async function findTaggedTextNodes(
   // freeze the canvas, but doesn't pay a fixed per-N-nodes yield tax either.
   const yielder = createYielder(yieldBudgetMs);
   for (const node of texts) {
+    // Checked on EVERY node, not only on the probed ones (review #108): the
+    // cheap branches below are fast per node, but a page of 35k texts still
+    // adds up — the budget, not the branch, decides when Figma gets a turn.
+    await yielder.maybeYield();
     if (direct.has(node.id)) {
       tagged.push(node);
       continue;
@@ -65,7 +69,6 @@ export async function findTaggedTextNodes(
     if (verdict === "untagged") continue;
     // The chain leaves this page — only the node itself can tell.
     if (node.getPluginData(TOLGEE_NODE_INFO)) tagged.push(node);
-    await yielder.maybeYield();
   }
   return tagged;
 }

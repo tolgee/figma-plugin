@@ -8,9 +8,9 @@
   import { createIdleTimeout, type RequestWatchdog } from "$ui/lib/busRequest";
   import { Badge, Button, Card, EmptyState, Message, ProgressBar, Select } from "$ui/lib/components/ui";
   import * as Tooltip from "$ui/lib/components/ui/tooltip";
-  import * as Dialog from "$ui/lib/components/ui/dialog";
+  import CopyMemoryDialog from "$ui/lib/components/domain/CopyMemoryDialog.svelte";
+  import { createMemoryGuard } from "$ui/lib/logic/memoryGuard.svelte";
   import { requestCopyPreflight } from "$ui/lib/api/copyPreflight";
-  import { copyMemoryWarning } from "$ui/lib/logic/copyGuard";
   import {
     RECREATE_TOOLTIP,
     type StalenessFrames,
@@ -359,7 +359,8 @@
     void appState.value.pageName;
     // A recreate in flight switches pages twice (away from the doomed copy,
     // then onto the fresh one) — don't scan two huge pages for a copy that's
-    // being deleted; the fresh one answers from main's cache afterwards.
+    // being deleted; the fresh one is up to date by construction (onDone
+    // below hides the banner) and gets a real check on the next visit.
     if (isCopyRecreateInFlight()) return;
     const correlationId = nextCorrelationId();
     stalenessCorrelationId = correlationId;
@@ -394,33 +395,12 @@
    * alone can never discover those, it only refreshes text for keys the copy
    * already tracks.
    */
-  // ---- Memory guard (see `copyGuard.ts`) ------------------------------------
-  let memoryWarning = $state<string | null>(null);
-  let warningAccepted = false;
-
-  async function passesMemoryGuard(sourcePageId: string): Promise<boolean> {
-    if (warningAccepted) return true;
-    try {
-      const size = await requestCopyPreflight(sourcePageId);
-      const warning = copyMemoryWarning({
-        ...size,
-        recreate: true,
-        currentPageName: appState.value.pageName,
-      });
-      if (!warning) return true;
-      memoryWarning = warning;
-      return false;
-    } catch (e) {
-      console.warn("[tolgee] copy preflight skipped:", e);
-      return true;
-    }
-  }
-
-  function continuePastWarning(): void {
-    memoryWarning = null;
-    warningAccepted = true;
-    void recreateCopy();
-  }
+  // ---- Memory guard (see `memoryGuard.svelte.ts`) ----------------------------
+  const memoryGuard = createMemoryGuard({
+    recreate: true,
+    preflight: requestCopyPreflight,
+    currentPageName: () => appState.value.pageName,
+  });
 
   /**
    * "Update changed frames" — the incremental alternative to Recreate: main
@@ -484,8 +464,7 @@
     // `stage` says "idle". Starting a second run would delete the page the
     // first one is still writing into.
     if (isCopyRecreateInFlight()) return;
-    if (!(await passesMemoryGuard(sourcePageId))) return;
-    warningAccepted = false;
+    if (!(await memoryGuard.passes(sourcePageId))) return;
 
     lastFailedAction = "recreate";
     stage = "recreating";
@@ -733,7 +712,7 @@
           <Tooltip.Trigger>
             {#snippet child({ props })}
               <span {...props}>
-                <Button size="sm" disabled={stage === "recreating"} onclick={recreateCopy}>
+                <Button size="sm" disabled={stage === "recreating" || memoryGuard.checking} onclick={recreateCopy}>
                   Recreate copy
                 </Button>
               </span>
@@ -807,7 +786,9 @@
                               size="sm"
                               variant="outline"
                               class="bg-bg!"
-                              disabled={stage === "pulling" || stage === "applying"}
+                              disabled={stage === "pulling" ||
+                                stage === "applying" ||
+                                memoryGuard.checking}
                               onclick={recreateCopy}
                             >
                               Recreate copy
@@ -968,22 +949,4 @@
   </Tooltip.Provider>
 </div>
 
-<!-- Memory guard (see `copyGuard.ts`): a very large page that already has
-     copies in this file may push Figma over its per-file memory budget —
-     which once put the test file into recovery mode mid-copy. Asked BEFORE
-     anything is cloned; "Continue anyway" re-runs the action unguarded. -->
-<Dialog.Root
-  open={memoryWarning !== null}
-  onOpenChange={(open) => {
-    if (!open) memoryWarning = null;
-  }}
->
-  <Dialog.Content class="max-w-sm">
-    <Dialog.Title class="text-sm font-semibold text-text">Large file</Dialog.Title>
-    <p class="mt-2 whitespace-pre-line text-xs text-text-secondary">{memoryWarning}</p>
-    <div class="mt-4 flex justify-end gap-2">
-      <Button variant="outline" size="sm" onclick={() => (memoryWarning = null)}>Cancel</Button>
-      <Button size="sm" onclick={continuePastWarning}>Recreate copy</Button>
-    </div>
-  </Dialog.Content>
-</Dialog.Root>
+<CopyMemoryDialog guard={memoryGuard} confirmLabel="Recreate copy" onConfirm={() => void recreateCopy()} />

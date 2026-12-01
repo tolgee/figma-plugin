@@ -2,13 +2,13 @@ import { send } from "$main/bus";
 import {
   type CreateCopyResult,
   collectConnectedKeyCounts,
+  processTaggedNodes,
   resolveSourcePage,
-  writeTextSafely,
 } from "$main/handlers/createCopy";
 import type { IgnoreSettings } from "$main/nodes/filter";
-import { collectConnectedKeyRefs, findTaggedTextNodes, readConnectedNodeInfo } from "$main/nodes/scan";
+import { collectConnectedKeyRefs, findTaggedTextNodes } from "$main/nodes/scan";
 import { nsKeyIndex } from "$shared/keyIndex";
-import { POST_CLONE_YIELD_BUDGET_MS, createYielder } from "$main/nodes/yield";
+import { POST_CLONE_YIELD_BUDGET_MS } from "$main/nodes/yield";
 import { TOLGEE_COPY_SOURCE } from "$shared/constants";
 import type { NodeInfo } from "$shared/types";
 
@@ -200,7 +200,6 @@ export async function updateCopyFrames(
       (settings.ignoreHiddenLayers ?? true) && settings.ignoreHiddenLayersIncludingChildren,
     );
     await announce(options.language ? `scanning-${options.language}` : "scanning-keys", 0, 0);
-    const nodes: NodeInfo[] = [];
     const textNodes: TextNode[] = [];
     for (const clone of fresh) {
       if ("findAllWithCriteria" in clone) {
@@ -209,31 +208,29 @@ export async function updateCopyFrames(
         textNodes.push(clone);
       }
     }
-    const yielder = createYielder(POST_CLONE_YIELD_BUDGET_MS);
-    let processed = 0;
-    for (const node of textNodes) {
-      const info = readConnectedNodeInfo(node, settings, needsAncestorHidden);
-      if (info) {
-        if (options.language) {
-          const carried = samples.get(nsKeyIndex(info.ns, info.key));
-          nodes.push(carried ? { ...info, ...stripUndefined(carried) } : info);
-        } else {
-          const label = info.ns && options.namespacesEnabled ? `${info.ns}.${info.key}` : info.key;
-          const written = await writeTextSafely(node, label, { plainOnly: true });
-          if (!written) skippedMissingFont.push(node.name);
-        }
-      }
-      processed++;
-      if (await yielder.maybeYield()) {
+    // Same per-text pass as Create/Recreate (`processTaggedNodes`), so a copy
+    // made by Update changed can never label or collect differently.
+    const processed = await processTaggedNodes(textNodes, {
+      writeKeyLabels: !options.language,
+      namespacesEnabled: options.namespacesEnabled,
+      settings,
+      needsAncestorHidden,
+      onProgress: (done, total) =>
         send({
           type: "create-copy-progress",
           correlationId: options.correlationId,
-          current: processed,
-          total: textNodes.length,
+          current: done,
+          total,
           phase: options.language ? `scanning-${options.language}` : "writing-keys",
-        });
-      }
-    }
+        }),
+    });
+    skippedMissingFont.push(...processed.skippedMissingFont);
+    // Sample values the user set on the replaced frames' texts are carried
+    // over onto their fresh clones (see `sampleValuesByKey` in the UI).
+    const nodes: NodeInfo[] = processed.nodes.map((info) => {
+      const carried = samples.get(nsKeyIndex(info.ns, info.key));
+      return carried ? { ...info, ...stripUndefined(carried) } : info;
+    });
     console.log(
       `[tolgee:perf] update frames: ${diff.added.length} added, ${diff.changed.length} replaced, ${diff.removed.length} removed, ${diff.kept} kept; ${textNodes.length} tagged texts scanned`,
     );

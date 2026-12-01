@@ -130,7 +130,7 @@ describe("sameFormattedText (auto-connect)", () => {
       "Dobrý den,<br><br>je nám potěšením",
       "Dobrý den, <br /> <br />je nám potěšením",
       "Dobrý den,\n\nje nám potěšením",
-      "dobrý den, <BR/><br></br>je nám  potěšením",
+      "Dobrý den, <BR/><br></br>je nám  potěšením",
     ]) {
       expect(sameFormattedText(local, tolgee)).toBe(true);
     }
@@ -145,6 +145,14 @@ describe("sameFormattedText (auto-connect)", () => {
     expect(sameFormattedText("Fibrilace sini", "Fibrilace síní")).toBe(false);
     expect(sameFormattedText("Hello Jana", "Hello {name}")).toBe(false);
     expect(sameFormattedText("Hello {name}", "Hello {name}")).toBe(true);
+  });
+
+  it("keeps letter case significant, including ICU parameter names", () => {
+    // Review #108: lower-casing everything matched "Save" to a "SAVE" key and
+    // {userName} to {username}; auto-connect then rewrote the layer's text.
+    expect(sameFormattedText("Save", "SAVE")).toBe(false);
+    expect(sameFormattedText("Hello {userName}", "Hello {username}")).toBe(false);
+    expect(sameFormattedText("<B>Save</B>", "<b>Save</b>")).toBe(true);
   });
 
   it("never matches two empty strings", () => {

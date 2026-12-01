@@ -103,6 +103,33 @@ export async function fetchCanonicalAfterPush(
   return result;
 }
 
+/**
+ * The texts to patch into the cached key index after a push: for every pushed
+ * key, the translation Tolgee holds NOW (`fetchCanonicalAfterPush`). Never the
+ * canvas text — a key the user chose to KEEP on a conflict, or one that was
+ * unchanged and not sent, still has the server's text. Keys without a
+ * read-back (failed fetch, empty translation) are left out, so the index
+ * keeps what it had until its scheduled reload.
+ */
+export function pushedIndexTexts(
+  connectedNodes: NodeInfo[],
+  canonical: Map<string, CanonicalKeyState> | null,
+  hasNamespacesEnabled: boolean,
+): Array<{ name: string; namespace: string | null; text: string }> {
+  if (!canonical) return [];
+  const out: Array<{ name: string; namespace: string | null; text: string }> = [];
+  for (const n of connectedNodes) {
+    const remote = canonical.get(canonicalKey(n, hasNamespacesEnabled));
+    if (!remote) continue;
+    out.push({
+      name: n.key,
+      namespace: effectiveNs(n.ns, hasNamespacesEnabled) ?? null,
+      text: remote.translation,
+    });
+  }
+  return out;
+}
+
 export type ConnectBackUpdate = {
   id: string;
   info: { connected: boolean; translation: string; isPlural: boolean };

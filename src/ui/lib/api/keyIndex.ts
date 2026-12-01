@@ -230,25 +230,49 @@ const lastTopUpAt = new Map<string, number>();
 // Set by `noteKeysPushed`: the next top-up runs regardless of the throttle.
 let forceNextTopUp = false;
 
+/** Which cached indexes a push may patch: the project and branch it went to. */
+export type PushedIndexScope = {
+  apiUrl: string;
+  projectId: number | null;
+  language: string | undefined;
+  branch: string | undefined;
+};
+
 /**
- * A push just happened: patch the texts it changed into every cached index
- * for that language (no request — the plugin knows what it sent) and make
- * the next Connect top the NEW keys up with one newest-keys request. This
- * replaces invalidating the whole index after each push, which reloaded it
- * in full (`ceil(keys / 1000)` requests from the shared 100-per-5-min
- * budget) the next time Connect opened — several push/connect cycles in a
- * row could spend the budget the index exists to protect.
+ * A push just happened: patch the texts Tolgee NOW holds for the pushed keys
+ * into the cached index of that server, project, branch and language (no
+ * extra request — the caller passes the canonical values it re-read after the
+ * push) and make the next Connect top the NEW keys up with one newest-keys
+ * request. This replaces invalidating the whole index after each push, which
+ * reloaded it in full (`ceil(keys / 1000)` requests from the shared
+ * 100-per-5-min budget) the next time Connect opened.
+ *
+ * `pushed` must be Tolgee's text, never the canvas text: a key the user chose
+ * to KEEP on a conflict (or one that wasn't sent because it was unchanged)
+ * still holds the server's text, and patching the canvas text in made Connect
+ * and auto-connect match that key against text it doesn't have (review #108).
+ * Indexes of other projects/branches are left alone — the same key name
+ * there is a different key.
  */
 export function noteKeysPushed(
   qc: QueryClient,
+  scope: PushedIndexScope,
   pushed: Array<{ name: string; namespace: string | null | undefined; text: string }>,
-  language: string | undefined,
 ): void {
   forceNextTopUp = true;
-  if (!language || pushed.length === 0) return;
+  if (!scope.language || pushed.length === 0) return;
   const textByKey = new Map(pushed.map((p) => [`${p.namespace ?? ""}\0${p.name}`, p.text]));
   for (const q of qc.getQueryCache().findAll({ queryKey: [KEY_INDEX_QUERY_ROOT] })) {
-    if (q.queryKey[3] !== language) continue;
+    // Same positions as `keyIndexQueryKey`.
+    const [, apiUrl, projectId, language, , branch] = q.queryKey;
+    if (
+      apiUrl !== scope.apiUrl ||
+      projectId !== (scope.projectId ?? 0) ||
+      language !== scope.language ||
+      branch !== (scope.branch ?? "")
+    ) {
+      continue;
+    }
     const data = q.state.data as KeySearchResult[] | null | undefined;
     if (!data) continue;
     let changed = false;

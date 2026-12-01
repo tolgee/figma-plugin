@@ -189,39 +189,23 @@ export async function createCopy(
       // `getNodeInfo` just to be skipped.
       const textNodes = await findTaggedTextNodes(targetPage, POST_CLONE_YIELD_BUDGET_MS);
       perf.mark("find tagged", `${textNodes.length} tagged`);
-      const total = textNodes.length;
-      let processed = 0;
-      const yielder = createYielder(POST_CLONE_YIELD_BUDGET_MS);
-
-      for (const node of textNodes) {
-        // pluginData-first (see `readConnectedNodeInfo`): the unconnected
-        // majority of a big page's tagged nodes is dropped after ONE read.
-        const info = readConnectedNodeInfo(node, settings, needsAncestorHidden);
-        if (info) {
-          // Matches `namespacedKeyLabel`'s gate (Pull/CopyView/StringDetails):
-          // a node can carry a real `ns` even when namespaces are toggled
-          // off in Settings (e.g. legacy data, or the project disabled the
-          // feature after some keys were already namespaced) — without this
-          // check the copy would show "ns.key" while every other screen
-          // shows plain "key" for that exact node.
-          const label =
-            info.ns && options.namespacesEnabled ? `${info.ns}.${info.key}` : info.key;
-          const written = await writeTextSafely(node, label, { plainOnly: true });
-          if (!written) skippedMissingFont.push(node.name);
-        }
-        processed++;
-        if (await yielder.maybeYield()) {
+      const written = await processTaggedNodes(textNodes, {
+        writeKeyLabels: true,
+        namespacesEnabled: options.namespacesEnabled,
+        settings,
+        needsAncestorHidden,
+        onProgress: (processed, total) =>
           send({
             type: "create-copy-progress",
             correlationId: options.correlationId,
             current: processed,
             total,
             phase: "writing-keys",
-          });
-        }
-      }
+          }),
+      });
+      skippedMissingFont.push(...written.skippedMissingFont);
 
-      perf.mark("write key labels", `${skippedMissingFont.length} skipped, ${yieldStats(yielder)}`);
+      perf.mark("write key labels", `${skippedMissingFont.length} skipped, ${written.yields}`);
       if (switchedAwayFromCurrent) await figma.setCurrentPageAsync(targetPage);
       console.log(perf.summary("create-copy keys"));
     } else {
@@ -266,31 +250,20 @@ export async function createCopy(
         // No text is written here — see `CreateCopyResult.pages`: the UI
         // renders + applies the translations, this side only collects the
         // clone's connected nodes for it.
-        const nodes: NodeInfo[] = [];
-        const total = textNodes.length;
-        let processed = 0;
-        const yielder = createYielder(POST_CLONE_YIELD_BUDGET_MS);
-
-        for (const node of textNodes) {
-          // pluginData-first (see `readConnectedNodeInfo`): on the measured
-          // 17k-tagged / 1.3k-connected page this phase was 55 s of a 76 s
-          // Recreate — every stale prefill leftover paid a full `characters`
-          // copy just to be thrown away.
-          const info = readConnectedNodeInfo(node, settings, needsAncestorHidden);
-          if (info) nodes.push(info);
-          processed++;
-          if (await yielder.maybeYield()) {
-            const overall = i * 100 + Math.round((processed / Math.max(total, 1)) * 100);
+        const { nodes, yields } = await processTaggedNodes(textNodes, {
+          writeKeyLabels: false,
+          settings,
+          needsAncestorHidden,
+          onProgress: (processed, total) =>
             send({
               type: "create-copy-progress",
               correlationId: options.correlationId,
-              current: overall,
+              current: i * 100 + Math.round((processed / Math.max(total, 1)) * 100),
               total: totalPages * 100,
               phase: `scanning-${lang}`,
-            });
-          }
-        }
-        perf.mark("collect node info", `${nodes.length} connected, ${yieldStats(yielder)}`);
+            }),
+        });
+        perf.mark("collect node info", `${nodes.length} connected, ${yields}`);
 
         pages.push({ pageId: targetPage.id, language: lang, nodes });
         if (switchedAwayFromCurrent) await figma.setCurrentPageAsync(targetPage);
@@ -420,6 +393,65 @@ export async function copyPreflight(sourcePageId?: string): Promise<CopyPrefligh
   perf.mark("find copies", `${copyNames.length}`);
   console.log(perf.summary("copy preflight"));
   return { textCount, layerCount, existingCopies: copyNames.length, copyNames };
+}
+
+/**
+ * The key-name label a "keys" copy shows for a connected node. Matches
+ * `namespacedKeyLabel`'s gate (Pull/CopyView/StringDetails): a node can carry
+ * a real `ns` even when namespaces are toggled off in Settings (legacy data,
+ * or the project disabled the feature after some keys were already
+ * namespaced) — without this check the copy would show "ns.key" while every
+ * other screen shows plain "key" for that exact node. One place for Create,
+ * Recreate AND Update changed, so their copies can never label differently.
+ */
+export function copyKeyLabel(info: Pick<NodeInfo, "key" | "ns">, namespacesEnabled: boolean | undefined): string {
+  return info.ns && namespacesEnabled ? `${info.ns}.${info.key}` : info.key;
+}
+
+/**
+ * The per-text pass every copy flow runs over a fresh clone's tagged texts
+ * (Create/Recreate in both modes, Update changed) — one loop instead of three
+ * copies (review #108):
+ * - pluginData-first read (`readConnectedNodeInfo`): the unconnected majority
+ *   of a big page's tagged nodes is dropped after ONE read — on the measured
+ *   17k-tagged / 1.3k-connected page this phase was 55 s of a 76 s Recreate
+ *   when every node paid a full `characters` copy;
+ * - "keys" copies write the key label (`copyKeyLabel`) and collect nothing;
+ *   language copies collect the node info and write nothing (the UI renders
+ *   and applies the translations);
+ * - time-sliced with the post-clone budget; `onProgress` fires on each yield,
+ *   so each caller keeps its own progress maths.
+ */
+export async function processTaggedNodes(
+  textNodes: readonly TextNode[],
+  opts: {
+    writeKeyLabels: boolean;
+    namespacesEnabled?: boolean;
+    settings: Partial<IgnoreSettings>;
+    needsAncestorHidden: boolean;
+    onProgress: (processed: number, total: number) => void;
+  },
+): Promise<{ nodes: NodeInfo[]; skippedMissingFont: string[]; yields: string }> {
+  const nodes: NodeInfo[] = [];
+  const skippedMissingFont: string[] = [];
+  const total = textNodes.length;
+  const yielder = createYielder(POST_CLONE_YIELD_BUDGET_MS);
+  let processed = 0;
+  for (const node of textNodes) {
+    const info = readConnectedNodeInfo(node, opts.settings, opts.needsAncestorHidden);
+    if (info) {
+      if (opts.writeKeyLabels) {
+        const label = copyKeyLabel(info, opts.namespacesEnabled);
+        const written = await writeTextSafely(node, label, { plainOnly: true });
+        if (!written) skippedMissingFont.push(node.name);
+      } else {
+        nodes.push(info);
+      }
+    }
+    processed++;
+    if (await yielder.maybeYield()) opts.onProgress(processed, total);
+  }
+  return { nodes, skippedMissingFont, yields: yieldStats(yielder) };
 }
 
 export async function resolveSourcePage(sourcePageId?: string): Promise<PageNode | null> {
