@@ -22,19 +22,19 @@ export type KeySearchResult = {
  * Calls `GET /v2/projects/keys/search` and normalizes the response into a
  * lightweight list of result entries.
  *
- * Returns an empty array when:
+ * Returns no keys (and `pageFull: false`) when:
  *   - `query` is empty/whitespace-only
  *   - the request fails (callers shouldn't crash on search errors)
  */
-export async function searchKeys(
+export async function searchKeysPage(
   client: TolgeeClient,
   query: string,
   languageTag: string | undefined,
   size = 20,
   branch?: string,
-): Promise<KeySearchResult[]> {
+): Promise<{ keys: KeySearchResult[]; pageFull: boolean }> {
   const trimmed = query.trim();
-  if (!trimmed) return [];
+  if (!trimmed) return { keys: [], pageFull: false };
 
   const { data, error } = await client.GET("/v2/projects/keys/search", {
     params: {
@@ -50,13 +50,18 @@ export async function searchKeys(
     },
   });
 
-  if (error || !data) return [];
+  if (error || !data) return { keys: [], pageFull: false };
 
+  const raw = data._embedded?.keys ?? [];
   // The search endpoint also returns RECENTLY DELETED keys (they carry
   // `deletedAt`). Drop them, or callers (auto-connect, Connect) would match and
   // link to a key that no longer exists.
-  const keys = (data._embedded?.keys ?? []).filter((k) => !k.deletedAt);
-  return keys.map((k) => ({
+  const keys = raw.filter((k) => !k.deletedAt);
+  return {
+    // Counted BEFORE dropping deleted keys: a full page with one deleted key
+    // is still full — more matches may sit past it (review #108).
+    pageFull: raw.length >= size,
+    keys: keys.map((k) => ({
     id: k.id,
     name: k.name,
     namespace: k.namespace ?? null,
@@ -64,7 +69,19 @@ export async function searchKeys(
     translation: k.translation,
     baseTranslation: k.baseTranslation,
     plural: k.plural,
-  }));
+    })),
+  };
+}
+
+/** {@link searchKeysPage} without the page-full flag. */
+export async function searchKeys(
+  client: TolgeeClient,
+  query: string,
+  languageTag: string | undefined,
+  size = 20,
+  branch?: string,
+): Promise<KeySearchResult[]> {
+  return (await searchKeysPage(client, query, languageTag, size, branch)).keys;
 }
 
 /**

@@ -55,3 +55,40 @@ export function persistSuggestedKeys(
     send({ type: "set-nodes-data", correlationId, nodes });
   });
 }
+
+/** Identity of one write attempt: the node AND the suggestion it would write.
+ *  Keyed by node id alone, a suggestion that changed during the visit (layer
+ *  renamed, so a name-based format suggests another key) was never written —
+ *  and with Upload waiting for it, the button stayed disabled (review #108). */
+export function suggestionAttemptKey(id: string, s: SuggestedKey): string {
+  return `${id}\0${s.ns}\0${s.key}`;
+}
+
+/** The selected nodes whose current suggestion hasn't been tried yet. */
+export function suggestionsToPersist(
+  selectedIds: readonly string[],
+  pending: ReadonlyMap<string, SuggestedKey>,
+  attempted: ReadonlySet<string>,
+): string[] {
+  return selectedIds.filter((id) => {
+    const s = pending.get(id);
+    return s !== undefined && !attempted.has(suggestionAttemptKey(id, s));
+  });
+}
+
+/**
+ * Upload may start only when every selected string's suggested key is in the
+ * document: nothing is being written, the last write didn't fail, and no
+ * selected node still waits for its suggestion. Otherwise the push would send
+ * only the already-connected strings and silently leave the others out
+ * (review #108).
+ */
+export function uploadReady(input: {
+  persisting: boolean;
+  persistFailed: boolean;
+  selectedIds: readonly string[];
+  pending: ReadonlyMap<string, SuggestedKey>;
+}): boolean {
+  if (input.persisting || input.persistFailed) return false;
+  return !input.selectedIds.some((id) => input.pending.has(id));
+}

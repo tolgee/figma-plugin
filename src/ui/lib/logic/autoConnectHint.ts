@@ -1,3 +1,4 @@
+import type { KeySearchResult } from "$ui/lib/api/keys";
 import { sameFormattedText } from "$ui/lib/logic/keySearchRank";
 
 /**
@@ -64,4 +65,26 @@ export function autoConnectConfirmHint(input: {
   if (sameFormattedText(input.text, input.keyName)) return null;
   if (Object.values(current).some((t) => sameFormattedText(input.text, t))) return null;
   return "This key's text changed in Tolgee — open Connect to check it.";
+}
+
+/**
+ * A confirmed auto-connect match with the texts Tolgee holds NOW (from the
+ * same `keys/info` check), not the cached index's. The layer can match the
+ * key through its base text while the design-language translation was edited
+ * since the index loaded — connecting would otherwise store that old text and
+ * a later Push would offer to write it back (review #108). Without a record
+ * for the key, the cached texts stay.
+ */
+export function withCurrentTexts(
+  r: KeySearchResult,
+  current: Record<string, string | undefined> | undefined,
+  language: string,
+  baseLanguage: string | undefined,
+): KeySearchResult {
+  if (!current) return r;
+  return {
+    ...r,
+    translation: current[language],
+    baseTranslation: baseLanguage ? current[baseLanguage] : r.baseTranslation,
+  };
 }

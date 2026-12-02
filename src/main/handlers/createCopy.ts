@@ -381,14 +381,19 @@ export async function copyPreflight(sourcePageId?: string): Promise<CopyPrefligh
   const prefix = `${sourcePage.name} - `;
   for (const page of figma.root.children) {
     if (page.type !== "PAGE" || page === sourcePage) continue;
-    if (!page.name.startsWith(prefix)) continue;
     // No `loadAsync`: a page's own pluginData is readable while the page is
     // unloaded (dynamic-page only gates children/find*/export/insert). Loading
     // each copy cost 11–13 s on a 113k-layer file and pinned it in memory.
     const marker = readCopyMarker(page);
-    if (marker && (marker.sourcePageId === undefined || marker.sourcePageId === sourcePage.id)) {
-      copyNames.push(page.name);
-    }
+    if (!marker) continue;
+    // A copy that recorded its source is matched by id, whatever the pages
+    // are called now — the source may have been renamed since (review #108).
+    // Only legacy copies without that id fall back to the "<source> - " name.
+    const ours =
+      marker.sourcePageId !== undefined
+        ? marker.sourcePageId === sourcePage.id
+        : page.name.startsWith(prefix);
+    if (ours) copyNames.push(page.name);
   }
   perf.mark("find copies", `${copyNames.length}`);
   console.log(perf.summary("copy preflight"));

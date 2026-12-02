@@ -31,6 +31,8 @@
   import { disconnectedInfo } from "$ui/lib/logic/disconnect";
   import { isExactResult, rankKeySearch, searchKeyIndex } from "$ui/lib/logic/keySearchRank";
   import { keyIndexQueryOptions, topUpKeyIndex } from "$ui/lib/api/keyIndex";
+  import { connectedKeySig, effectiveNs, fetchKeysInfo } from "$ui/lib/api/keyExistence";
+  import { withCurrentTexts } from "$ui/lib/logic/autoConnectHint";
   import { createQuery, useQueryClient } from "@tanstack/svelte-query";
   import { cn } from "$ui/lib/utils";
   import KeyRound from "lucide-svelte/icons/key-round";
@@ -243,14 +245,51 @@
 
   // Connect every target to the chosen key in a single batched message — works
   // for one node or a bulk selection of identical strings alike.
-  function connectTo(r: KeySearchResult): void {
-    if (targets.length === 0) return;
+  // The key being checked before connecting, and a key Tolgee says is gone.
+  let connectingId = $state<number | null>(null);
+  let goneKeyId = $state<number | null>(null);
+
+  /**
+   * Connect to `r` — after one quick `keys/info` check (review #108): the
+   * results may come from the cached index, up to 5 minutes old, so a key a
+   * colleague deleted since would otherwise still be connected. A key Tolgee
+   * confirms is gone gets a message instead; if the check itself fails
+   * (offline), the connection goes ahead as before — the list flags a
+   * missing key anyway. A confirmed key is stored with Tolgee's CURRENT text.
+   */
+  async function connectTo(r: KeySearchResult): Promise<void> {
+    const nodes = targets;
+    if (nodes.length === 0 || connectingId !== null) return;
+    const client = auth.value.client;
+    const language = appState.value.config?.language ?? "en";
+    const baseLanguage = auth.value.baseLanguage || undefined;
+    const nsEnabled = auth.value.namespacesEnabled;
+    connectingId = r.id;
+    goneKeyId = null;
+    const info = client
+      ? await fetchKeysInfo(
+          client,
+          [{ name: r.name, ns: r.namespace ?? undefined }],
+          branch,
+          [...new Set([language, baseLanguage].filter((t): t is string => Boolean(t)))],
+          nsEnabled,
+        )
+      : null;
+    connectingId = null;
+    // Left the view while checking — connect nothing.
+    if (appState.value.route.name !== "connect") return;
+    const sig = connectedKeySig(effectiveNs(r.namespace ?? undefined, nsEnabled), r.name);
+    if (info?.missing.has(sig)) {
+      goneKeyId = r.id;
+      return;
+    }
+    const key = info ? withCurrentTexts(r, info.texts.get(sig), language, baseLanguage) : r;
     send({
       type: "set-nodes-data",
       correlationId: nextCorrelationId(),
-      nodes: targets.map((n) => ({
+      nodes: nodes.map((n) => ({
         id: n.id,
-        info: connectInfoFromKey(r, n, appState.value.config?.language ?? "en"),
+        info: connectInfoFromKey(key, n, language),
       })),
     });
     appState.navigate({ name: "index" });
@@ -362,11 +401,21 @@
             <!-- Enabled even when the node is already connected to another key,
                  so it can be re-pointed directly (the current key's row still
                  offers Disconnect). Matches the original plugin. -->
-            <Button variant="outline" size="sm" onclick={() => connectTo(r)}>
-              Connect
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={connectingId !== null}
+              onclick={() => void connectTo(r)}
+            >
+              {connectingId === r.id ? "Connecting…" : "Connect"}
             </Button>
           {/if}
         </li>
+        {#if goneKeyId === r.id}
+          <li class="pb-1 text-[11px] text-error">
+            This key no longer exists in Tolgee — it was deleted. Pick another key.
+          </li>
+        {/if}
       {/snippet}
 
       {#if results.length > 0}

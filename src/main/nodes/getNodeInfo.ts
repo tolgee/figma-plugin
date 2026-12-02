@@ -92,8 +92,8 @@ export const setNodeInfo = (node: TextNode, partial: Partial<NodeInfo>): NodeInf
       "pluralParamValue" in partial ? partial.pluralParamValue : current.pluralParamValue,
     paramsValues: "paramsValues" in partial ? partial.paramsValues : current.paramsValues,
     connected: Boolean(partial.connected ?? current.connected),
-    // Only the prefill write sets this; a manual key edit omits it, leaving the
-    // stale marker so `key !== prefilledKey` and the key is preserved on clear.
+    // The prefill write sets it to the suggested key; a manual key edit sends
+    // "" (the key is the user's from then on); other writes leave it alone.
     prefilledKey: "prefilledKey" in partial ? partial.prefilledKey : current.prefilledKey,
   };
 

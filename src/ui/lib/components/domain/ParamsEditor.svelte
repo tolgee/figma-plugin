@@ -3,6 +3,7 @@
   import { Input, Label } from "$ui/lib/components/ui";
   import * as Tooltip from "$ui/lib/components/ui/tooltip";
   import Info from "lucide-svelte/icons/info";
+  import { icuParamNames } from "$ui/lib/logic/icuParams";
 
   type Props = {
     translation: string;
@@ -34,7 +35,9 @@
     return Array.from(out);
   }
 
-  const placeholders = $derived(extractPlaceholders(translation));
+  // Plural/select texts: parsed, so a `{name}` only in the first variant
+  // gets its field too (review #108); the regex above for everything else.
+  const placeholders = $derived(icuParamNames(translation, true) ?? extractPlaceholders(translation));
 
   function set(name: string, v: string): void {
     onChange({ ...values, [name]: v });

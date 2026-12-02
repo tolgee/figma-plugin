@@ -215,12 +215,17 @@ export async function fetchKeyIndexWithNewest(
   } catch {
     return index;
   }
-  const merged = mergeNewestKeys(index, newest);
+  // Merge into the cache AS IT IS NOW, not the copy read before the await: a
+  // push finishing meanwhile patched its texts in (`noteKeysPushed`), and
+  // writing back the older copy undid that (review #108). Read and write
+  // with no await in between, like `topUpKeyIndex`.
+  const state = qc.getQueryState<KeySearchResult[] | null>(opts.queryKey);
+  const current = state?.data ?? index;
+  const merged = mergeNewestKeys(current, newest);
   if (merged === null) {
     return qc.fetchQuery({ ...opts, staleTime: 0 });
   }
-  if (merged !== index) {
-    const state = qc.getQueryState<KeySearchResult[] | null>(opts.queryKey);
+  if (merged !== current) {
     qc.setQueryData(opts.queryKey, merged, { updatedAt: state?.dataUpdatedAt });
   }
   return merged;
@@ -264,23 +269,27 @@ export function noteKeysPushed(
   const textByKey = new Map(pushed.map((p) => [`${p.namespace ?? ""}\0${p.name}`, p.text]));
   for (const q of qc.getQueryCache().findAll({ queryKey: [KEY_INDEX_QUERY_ROOT] })) {
     // Same positions as `keyIndexQueryKey`.
-    const [, apiUrl, projectId, language, , branch] = q.queryKey;
-    if (
-      apiUrl !== scope.apiUrl ||
-      projectId !== (scope.projectId ?? 0) ||
-      language !== scope.language ||
-      branch !== (scope.branch ?? "")
-    ) {
+    const [, apiUrl, projectId, language, baseLanguage, branch] = q.queryKey;
+    if (apiUrl !== scope.apiUrl || projectId !== (scope.projectId ?? 0) || branch !== (scope.branch ?? "")) {
       continue;
     }
+    // The pushed language is this index's design language, its base language
+    // (a Czech page's index matches by the English base text too — review
+    // #108), or both.
+    const asTranslation = language === scope.language;
+    const asBase = baseLanguage === scope.language;
+    if (!asTranslation && !asBase) continue;
     const data = q.state.data as KeySearchResult[] | null | undefined;
     if (!data) continue;
     let changed = false;
     const next = data.map((k) => {
       const text = textByKey.get(`${k.namespace ?? ""}\0${k.name}`);
-      if (text === undefined || text === k.translation) return k;
+      if (text === undefined) return k;
+      const translation = asTranslation ? text : k.translation;
+      const baseTranslation = asBase ? text : k.baseTranslation;
+      if (translation === k.translation && baseTranslation === k.baseTranslation) return k;
       changed = true;
-      return { ...k, translation: text };
+      return { ...k, translation, baseTranslation };
     });
     if (changed) qc.setQueryData(q.queryKey, next, { updatedAt: q.state.dataUpdatedAt });
   }

@@ -118,6 +118,14 @@ describe("followsSuggestion / suggestedKeyFor", () => {
     expect(followsSuggestion(makeNode({ key: "", connected: true }))).toBe(false);
   });
 
+  it("a key the user typed back (marker cleared by the manual save) is never replaced by a newer suggestion", () => {
+    // Review #108: stored "old" with marker "old", suggestion now "New"; the
+    // user types "old" — the inline save clears the marker.
+    const typedBack = makeNode({ key: "old", prefilledKey: "" });
+    expect(followsSuggestion(typedBack)).toBe(false);
+    expect(withSuggestedKeys([typedBack], CONFIG).pending.size).toBe(0);
+  });
+
   it("applies the configured casing", () => {
     expect(suggestedKeyFor(makeNode(), { ...CONFIG, variableCasing: "camelCase" })).toBe("signIn");
   });

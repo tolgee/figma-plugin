@@ -301,6 +301,40 @@ describe("noteKeysPushed — scope", () => {
   });
 });
 
+describe("review #108 — base language and the newest-keys race", () => {
+  it("a push in the base language patches the base text of the other languages' indexes", () => {
+    const qc = new QueryClient();
+    const cs = { apiUrl: "https://app.tolgee.io", projectId: 11, language: "cs", baseLanguage: "en" };
+    qc.setQueryData(keyIndexQueryKey(cs), [{ ...k(1), translation: "Ahoj", baseTranslation: "Hello" }]);
+
+    noteKeysPushed(qc, { apiUrl: cs.apiUrl, projectId: 11, language: "en", branch: undefined }, [
+      { name: "key1", namespace: null, text: "Hi there" },
+    ]);
+
+    const [key] = qc.getQueryData<KeySearchResult[]>(keyIndexQueryKey(cs)) ?? [];
+    expect(key?.baseTranslation).toBe("Hi there");
+    expect(key?.translation).toBe("Ahoj");
+  });
+
+  it("a push that lands while the newest-keys request runs is not overwritten by the older copy", async () => {
+    const qc = new QueryClient();
+    const params = { apiUrl: "https://app.tolgee.io", projectId: 9, language: "cs" };
+    qc.setQueryData(keyIndexQueryKey(params), [{ ...k(1), translation: "staré" }]);
+    globalThis.fetch = vi.fn(async (_input: unknown) => {
+      // The push finishes while this request is in flight.
+      noteKeysPushed(qc, { ...params, branch: undefined }, [{ name: "key1", namespace: null, text: "nové" }]);
+      return pageResponse([2, 1], 2);
+    }) as unknown as typeof fetch;
+    const client = createTolgeeClient("https://app.tolgee.io", "k");
+
+    await fetchKeyIndexWithNewest(qc, client, params);
+
+    const cached = qc.getQueryData<KeySearchResult[]>(keyIndexQueryKey(params));
+    expect(cached?.find((x) => x.id === 1)?.translation).toBe("nové");
+    expect(cached?.map((x) => x.id)).toEqual([1, 2]);
+  });
+});
+
 describe("topUpKeyIndex", () => {
   const params = { apiUrl: "https://app.tolgee.io", projectId: 7, language: "cs" };
 

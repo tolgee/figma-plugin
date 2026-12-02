@@ -95,6 +95,7 @@ function getInitialRoute(): Route {
 }
 
 function createAppState() {
+  let pageVisits = 0;
   const state = $state<Omit<AppState, "selectedNodes">>({
     config: null,
     hasUserSelection: false,
@@ -272,6 +273,18 @@ function createAppState() {
     },
     setPageName(name: string) {
       state.pageName = name;
+      pageVisits++;
+    },
+    /**
+     * A counter that goes up on EVERY page switch (`init` / `page-changed`),
+     * even back to a page with the same name. A flow that awaits before acting
+     * on the current page (Recreate copy: preflight, key scan, translations
+     * fetch) captures it at the click and compares after each await — a
+     * different value means the user is on another page now. Not reactive on
+     * purpose: nothing should re-render or re-run because of it.
+     */
+    pageVisit(): number {
+      return pageVisits;
     },
     setError(banner: AppState["errorBanner"]) {
       state.errorBanner = banner;

@@ -50,6 +50,7 @@ const ctx: PushContext = {
   client: {} as TolgeeClient,
   apiUrl: "https://app.tolgee.io",
   apiKey: "test",
+  projectId: null,
   language: "en",
   hasNamespacesEnabled: false,
 };

@@ -159,3 +159,14 @@ describe("appState.navigate Dev-Mode gate (ROUTE_AVAILABILITY)", () => {
     expect(appState.value.route.name).toBe("pull");
   });
 });
+
+describe("appState.pageVisit", () => {
+  it("goes up on every page switch, even back to a same-named page", () => {
+    // Review #108: Recreate copy captures it at the click and cancels when it
+    // changed after an await — the user is on another page by then.
+    const before = appState.pageVisit();
+    appState.setPageName("Home - cs");
+    appState.setPageName("Home - cs");
+    expect(appState.pageVisit()).toBe(before + 2);
+  });
+});

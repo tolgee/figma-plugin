@@ -28,7 +28,10 @@
     fetchCopyTranslations,
     sampleValuesByKey,
     finishCopyRecreate,
+    isCopyRecreateBusy,
     isCopyRecreateInFlight,
+    releaseCopyRecreate,
+    reserveCopyRecreate,
     topUpCopyTranslations,
     withTimeout,
   } from "$ui/lib/logic/copyApply";
@@ -413,7 +416,7 @@
   async function updateFrames(): Promise<void> {
     const sourcePageId = appState.value.config?.sourcePageId;
     if (!sourcePageId) return;
-    if (isCopyRecreateInFlight()) return;
+    if (isCopyRecreateBusy()) return;
 
     lastFailedAction = "update";
     stage = "recreating";
@@ -462,9 +465,39 @@
     // The in-flight check has to live outside this component: recreating
     // unmounts it, so a second click lands on a FRESH instance whose own
     // `stage` says "idle". Starting a second run would delete the page the
-    // first one is still writing into.
-    if (isCopyRecreateInFlight()) return;
+    // first one is still writing into. Reserved at the CLICK, not when the
+    // job starts — the preflight, key scan and fetch below await first, and
+    // Update changed / a remounted view must not start in that window.
+    const reservation = reserveCopyRecreate();
+    if (!reservation) return;
+    try {
+      await recreateCopyReserved(sourcePageId);
+    } finally {
+      releaseCopyRecreate(reservation);
+    }
+  }
+
+  async function recreateCopyReserved(sourcePageId: string): Promise<void> {
+    // Everything this run acts on is captured NOW, at the click (review #108):
+    // the preflight, key scan and translations fetch below all await, and a
+    // switch to another copy meanwhile used to mix this copy's source page
+    // with the other copy's language — recreating (deleting) the wrong copy.
+    // The key scan reads the CURRENT page, so a switch can't be finished
+    // safely; it cancels instead, before main has deleted anything.
+    const visit = appState.pageVisit();
+    const copyLanguage = language;
+    const switchedAway = (): boolean => {
+      if (appState.pageVisit() === visit) return false;
+      copyJob.clear();
+      if (stage === "recreating") stage = "idle";
+      send({
+        type: "notify",
+        text: "Recreate cancelled — you switched to another page. Open the copy and try again.",
+      });
+      return true;
+    };
     if (!(await memoryGuard.passes(sourcePageId))) return;
+    if (switchedAway()) return;
 
     lastFailedAction = "recreate";
     stage = "recreating";
@@ -512,7 +545,7 @@
     };
 
     try {
-      if (!language) {
+      if (!copyLanguage) {
         startJob(null);
         send({
           type: "create-copy",
@@ -525,6 +558,8 @@
       }
       const client = auth.value.client;
       if (!client) {
+        // The App-level bar was started above and no job will clear it.
+        copyJob.clear();
         stage = "error";
         errorMessage = "Not connected to Tolgee.";
         return;
@@ -546,6 +581,7 @@
       // lighter `requestPageConnectedKeys` reads only what pre-fetching needs.
       const recreateBranch = branch || undefined;
       const copyKeys = await requestPageConnectedKeys();
+      if (switchedAway()) return;
       perf.mark("page keys", `${copyKeys.length} connected`);
       // The same scan carries the sample values set on THIS copy — handed to
       // the job so the fresh clone keeps them instead of the source's.
@@ -553,12 +589,13 @@
       const prefetched = await withTimeout(
         fetchCopyTranslations(
           client,
-          [{ language, nodes: copyKeys }],
+          [{ language: copyLanguage, nodes: copyKeys }],
           recreateBranch,
         ),
         COPY_FETCH_TIMEOUT_MS,
         "Timed out loading translations from Tolgee. The copy was left unchanged.",
       );
+      if (switchedAway()) return;
       perf.mark("fetch translations");
       startJob((pages) =>
         topUpCopyTranslations(client, pages, prefetched, recreateBranch).then((f) => f.translations),
@@ -567,7 +604,7 @@
         type: "create-copy",
         correlationId,
         mode: "languages",
-        languages: [language],
+        languages: [copyLanguage],
         sourcePageId,
       });
     } catch (err) {
@@ -765,7 +802,10 @@
                             <span {...props}>
                               <Button
                                 size="sm"
-                                disabled={stage === "pulling" || stage === "applying"}
+                                disabled={stage === "pulling" ||
+                                  stage === "applying" ||
+                                  stage === "recreating" ||
+                                  memoryGuard.checking}
                                 onclick={updateFrames}
                               >
                                 Update changed

@@ -119,7 +119,11 @@
     }
     // Persist "" for an explicit "<none>" (not undefined) so re-hydration
     // doesn't snap it back to the configured default namespace.
-    queueNodeSave(node.id, { key: trimmedKey, ns: trimmedNs, connected: false });
+    // `prefilledKey: ""` marks the key as the USER's: typing back an earlier
+    // auto key ("old" while the suggestion is now "New") kept the old marker,
+    // so the key still counted as auto and the suggestion replaced it
+    // (review #108).
+    queueNodeSave(node.id, { key: trimmedKey, ns: trimmedNs, connected: false, prefilledKey: "" });
   }
 
   function handleKeyInput(e: Event): void {

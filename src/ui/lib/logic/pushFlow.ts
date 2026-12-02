@@ -29,6 +29,9 @@ export type PushContext = {
   client: TolgeeClient;
   apiUrl: string;
   apiKey: string;
+  /** Captured at the Upload click with the rest: a page switch mid-push must
+   *  not redirect the post-push cache patch to another project/language. */
+  projectId: number | null;
   language: string;
   branch?: string;
   hasNamespacesEnabled: boolean;

@@ -6,6 +6,7 @@ import type { TolgeeClient } from "$ui/lib/api/client";
 import { fetchAllTranslations, type PulledKey } from "$ui/lib/api/pull";
 import { nextCorrelationId, on, send } from "$ui/lib/bus";
 import { createIdleTimeout } from "$ui/lib/busRequest";
+import { pluralNameOf } from "$ui/lib/logic/copySamples";
 import { nsKeyIndex } from "$ui/lib/logic/namespaces";
 
 /**
@@ -131,7 +132,14 @@ export async function topUpCopyTranslations(
   if (missing.length === 0) return fetched;
   let extra: CopyFetch;
   try {
-    extra = await fetchCopyTranslations(client, missing, branch);
+    // Bounded like every other copy fetch: a silently hung request would
+    // otherwise leave Create copy on "Creating…" forever. A timeout is just
+    // another failed top-up — the strings count as skipped.
+    extra = await withTimeout(
+      fetchCopyTranslations(client, missing, branch),
+      COPY_FETCH_TIMEOUT_MS,
+      "Timed out topping up translations from Tolgee.",
+    );
   } catch {
     return fetched;
   }
@@ -262,7 +270,17 @@ export function withCarriedSamples(pages: CopyPage[], samples: Map<string, Sampl
     ...page,
     nodes: page.nodes.map((node) => {
       const carried = samples.get(nsKeyIndex(node.ns, node.key));
-      return carried ? { ...node, ...carried } : node;
+      if (!carried) return node;
+      const merged: NodeInfo = { ...node, ...carried };
+      // A count the ORIGINAL plugin stored lives only in `pluralParamValue`,
+      // while the clone may hold the source's count in `paramsValues` — which
+      // `sampleFields` / rendering read FIRST, so the source's "1" would beat
+      // the copy's "3". Write the carried count into both (review #108).
+      const pluralName = pluralNameOf(merged);
+      if (pluralName && carried.pluralParamValue && carried.paramsValues?.[pluralName] === undefined) {
+        merged.paramsValues = { ...(merged.paramsValues ?? {}), [pluralName]: carried.pluralParamValue };
+      }
+      return merged;
     }),
   }));
 }
@@ -370,6 +388,35 @@ export function isCopyRecreateInFlight(): boolean {
   return inFlightRecreate !== null;
 }
 
+/** A Recreate is running OR was clicked and is still in its preflight — the
+ *  check every copy-changing action makes before starting. */
+export function isCopyRecreateBusy(): boolean {
+  return inFlightRecreate !== null || reservedRecreate !== null;
+}
+
+/**
+ * A Recreate that was clicked but hasn't reached `finishCopyRecreate` yet —
+ * its memory preflight, key scan and translations fetch all await first.
+ * Module-scoped like `inFlightRecreate` (review #108): without it, Update
+ * changed or a second Recreate from a remounted view could start in that
+ * window and work on the page this run is about to delete.
+ */
+let reservedRecreate: symbol | null = null;
+
+/** Claim the copy for a Recreate at the click. `null` = something is already
+ *  running; otherwise pass the token to `releaseCopyRecreate` in a `finally`. */
+export function reserveCopyRecreate(): symbol | null {
+  if (isCopyRecreateBusy()) return null;
+  reservedRecreate = Symbol("recreate");
+  return reservedRecreate;
+}
+
+/** Drop the reservation. A no-op once `finishCopyRecreate` has taken over
+ *  (it clears the reservation itself) or for a stale token. */
+export function releaseCopyRecreate(token: symbol): void {
+  if (reservedRecreate === token) reservedRecreate = null;
+}
+
 /**
  * MODULE-SCOPED continuation for "Recreate copy": waits for this
  * `create-copy-result`, then renders + applies `translations` onto the fresh
@@ -409,6 +456,8 @@ export function finishCopyRecreate(opts: {
   samples?: Map<string, SampleValues>;
 }): void {
   inFlightRecreate = opts.correlationId;
+  // The job now owns the "busy" state; a reservation that led here is done.
+  reservedRecreate = null;
   // The job is "in flight" until it SETTLES — not merely until the clone
   // result arrives. The render/apply continuation below is still writing the
   // fresh page then; un-marking early let a second Recreate start and delete

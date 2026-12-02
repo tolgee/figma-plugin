@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { autoConnectConfirmHint, autoConnectSkipHint } from "../autoConnectHint";
+import { autoConnectConfirmHint, autoConnectSkipHint, withCurrentTexts } from "../autoConnectHint";
 
 describe("autoConnectSkipHint", () => {
   it("connects a single match, so there is no hint", () => {
@@ -92,5 +92,26 @@ describe("autoConnectConfirmHint", () => {
     expect(
       autoConnectConfirmHint({ text: "Save", keyName: "btn.save", missing: false, currentTexts: undefined }),
     ).toBeNull();
+  });
+});
+
+describe("withCurrentTexts", () => {
+  const cached = { id: 1, name: "greeting", namespace: null, translation: "Hallo alt", baseTranslation: "Hello" };
+
+  it("replaces the cached design-language text with the one Tolgee holds now", () => {
+    // The layer matched through the base text; the German text was edited
+    // since the index loaded — the stored translation must be the new one.
+    const r = withCurrentTexts(cached, { de: "Hallo neu", en: "Hello" }, "de", "en");
+    expect(r.translation).toBe("Hallo neu");
+    expect(r.baseTranslation).toBe("Hello");
+    expect(r.name).toBe("greeting");
+  });
+
+  it("a translation removed in Tolgee is no longer stored", () => {
+    expect(withCurrentTexts(cached, { de: undefined, en: "Hello" }, "de", "en").translation).toBeUndefined();
+  });
+
+  it("keeps the cached texts when the check has no record for the key", () => {
+    expect(withCurrentTexts(cached, undefined, "de", "en")).toBe(cached);
   });
 });

@@ -175,15 +175,20 @@ export async function updateCopyFrames(
     // Never "Removing the old copy…" here — nothing of the copy as a whole
     // goes away; frames the original lost are dropped under "Updating".
     await announce("updating", 0, 0);
-    for (const node of diff.removed) node.remove();
     if (diff.changed.length + diff.added.length > 0) await announce("cloning", 0, 0);
+    // The old frames stay until every fresh clone is fully processed: each
+    // clone goes in right under the frame it replaces (same place, so the old
+    // one covers it on the canvas), and only after success are the old ones
+    // removed. If anything throws, the clones go and the copy is untouched —
+    // a half-done frame would otherwise look up to date to the next Update.
+    const replaced: SceneNode[] = [];
     for (const pair of diff.changed) {
       if (!isCloneable(pair.source)) continue;
       const clone = pair.source.clone();
       const at = copyPage.children.indexOf(pair.copy);
       copyPage.insertChild(at >= 0 ? at : copyPage.children.length, clone);
       clone.setPluginData(TOLGEE_COPY_SOURCE, pair.source.id);
-      pair.copy.remove();
+      replaced.push(pair.copy);
       fresh.push(clone);
     }
     for (const source of diff.added) {
@@ -231,6 +236,8 @@ export async function updateCopyFrames(
       const carried = samples.get(nsKeyIndex(info.ns, info.key));
       return carried ? { ...info, ...stripUndefined(carried) } : info;
     });
+    for (const node of replaced) if (!node.removed) node.remove();
+    for (const node of diff.removed) if (!node.removed) node.remove();
     console.log(
       `[tolgee:perf] update frames: ${diff.added.length} added, ${diff.changed.length} replaced, ${diff.removed.length} removed, ${diff.kept} kept; ${textNodes.length} tagged texts scanned`,
     );
@@ -241,6 +248,14 @@ export async function updateCopyFrames(
       pages: options.language ? [{ pageId: copyPage.id, language: options.language, nodes }] : undefined,
     };
   } catch (err) {
+    // Roll back: drop the half-processed clones, the old frames are still there.
+    for (const node of fresh) {
+      try {
+        if (!node.removed) node.remove();
+      } catch {
+        // already gone — nothing to undo
+      }
+    }
     return { ok: false, createdPageIds: [], error: err instanceof Error ? err.message : String(err) };
   }
 }

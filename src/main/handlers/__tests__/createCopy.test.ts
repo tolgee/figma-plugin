@@ -931,6 +931,20 @@ describe("copyPreflight", () => {
   });
 });
 
+describe("copyPreflight after the source page was renamed", () => {
+  it("still counts its copies by the recorded source id; legacy copies by name", async () => {
+    const source = page("Dashboard", undefined, { id: "src" }); // was "Home"
+    const tracked = page("Home - fr", { pageCopy: true, sourcePageId: "src", copyLanguage: "fr" }, { id: "f" });
+    const legacy = page("Dashboard - de", { pageCopy: true }, { id: "d" }); // no source id
+    const legacyOther = page("Home - keys", { pageCopy: true }, { id: "k" }); // name doesn't match
+    setPages([source, tracked, legacy, legacyOther]);
+
+    const result = await copyPreflight();
+
+    expect(result.copyNames.sort()).toEqual(["Dashboard - de", "Home - fr"]);
+  });
+});
+
 describe("copyKeyLabel", () => {
   it("shows ns.key only when namespaces are on — one rule for every copy flow", () => {
     // Review #108: Create, Recreate and Update changed each had their own copy

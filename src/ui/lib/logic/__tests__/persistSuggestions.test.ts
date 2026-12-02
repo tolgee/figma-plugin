@@ -26,7 +26,12 @@ vi.mock("$ui/lib/bus", () => ({
   },
 }));
 
-import { persistSuggestedKeys } from "$ui/lib/logic/persistSuggestions";
+import {
+  persistSuggestedKeys,
+  suggestionAttemptKey,
+  suggestionsToPersist,
+  uploadReady,
+} from "$ui/lib/logic/persistSuggestions";
 
 beforeEach(() => {
   vi.useFakeTimers();
@@ -72,5 +77,30 @@ describe("persistSuggestedKeys", () => {
     emit({ type: "nodes-set-result", correlationId: "someone-else", ok: true, nodes: [] });
     await vi.advanceTimersByTimeAsync(5 * 60_000);
     await expect(promise).resolves.toEqual({ ok: false, count: 1 });
+  });
+});
+
+describe("upload gating on suggested keys", () => {
+  const pending = new Map([
+    ["a", { key: "home.title", ns: "" }],
+    ["b", { key: "home.cta", ns: "web" }],
+  ]);
+
+  it("blocks Upload while suggestions are written, after a failed write, or while one waits", () => {
+    // Review #108: Upload stayed enabled and pushed only the already-connected
+    // strings, silently leaving the suggested ones out.
+    const base = { persisting: false, persistFailed: false, selectedIds: ["c"], pending };
+    expect(uploadReady(base)).toBe(true);
+    expect(uploadReady({ ...base, persisting: true })).toBe(false);
+    expect(uploadReady({ ...base, persistFailed: true })).toBe(false);
+    expect(uploadReady({ ...base, selectedIds: ["a", "c"] })).toBe(false);
+  });
+
+  it("writes a suggestion that changed during the visit, but never retries the same one", () => {
+    const attempted = new Set([suggestionAttemptKey("a", { key: "home.title", ns: "" })]);
+    expect(suggestionsToPersist(["a", "b"], pending, attempted)).toEqual(["b"]);
+    // Layer renamed → a different suggestion for the same node is written.
+    const renamed = new Map([["a", { key: "home.heading", ns: "" }]]);
+    expect(suggestionsToPersist(["a"], renamed, attempted)).toEqual(["a"]);
   });
 });

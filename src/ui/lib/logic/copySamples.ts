@@ -1,7 +1,7 @@
 import { renderIcuForNode } from "$shared/interpolate";
 import { getTolgeeFormat } from "$shared/tolgeeFormat";
 import type { NodeInfo } from "$shared/types";
-import { extractParamNames } from "$ui/lib/logic/icuParams";
+import { extractParamNames, icuParamNames } from "$ui/lib/logic/icuParams";
 
 /**
  * Per-language sample values on a COPY page — the small inline fields under a
@@ -26,6 +26,16 @@ export function pluralNameOf(node: Pick<NodeInfo, "isPlural" | "translation">): 
   return getTolgeeFormat(node.translation ?? "", true, false).parameter ?? "value";
 }
 
+/**
+ * The fillable parameters of a copy text — every `{param}` in ANY plural /
+ * select variant (see `icuParamNames`), without the selectors themselves.
+ * Only for the ONE text the sample editor shows; texts without plural/select,
+ * or that the parser rejects, use the quick regex.
+ */
+export function sampleParamNames(text: string): string[] {
+  return icuParamNames(text, false) ?? extractParamNames(text);
+}
+
 /** The editable fields for a node — empty for a string with nothing to fill. */
 export function sampleFields(node: NodeInfo): SampleField[] {
   if (!node.connected || !node.key) return [];
@@ -39,7 +49,7 @@ export function sampleFields(node: NodeInfo): SampleField[] {
       plural: true,
     });
   }
-  for (const name of extractParamNames(node.translation ?? "")) {
+  for (const name of sampleParamNames(node.translation ?? "")) {
     if (name === pluralName || fields.some((f) => f.name === name)) continue;
     fields.push({ name, value: values[name] ?? "", plural: false });
   }

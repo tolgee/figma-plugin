@@ -171,6 +171,40 @@ describe("updateCopyFrames", () => {
     expect(hello?.paramsValues).toEqual({ name: "John" });
   });
 
+  it("if processing the fresh clones fails, the clones go and the old frames stay untouched", async () => {
+    const src = page("src", [
+      frame("b", [text("t2", "k2"), text("t3", "k3")]),
+      frame("d", [text("t5", "k5")]),
+    ]);
+    // The changed frame's clone blows up while being scanned (e.g. a font
+    // that fails to load mid-write).
+    const srcB = src.children[0] as Frame;
+    const realClone = srcB.clone;
+    srcB.clone = () => {
+      const c = realClone() as Frame;
+      c.findAllWithCriteria = () => {
+        throw new Error("font load failed");
+      };
+      return c;
+    };
+    const stale = frame("b2", [text("t2c", "k2")], "b");
+    const gone = frame("c2", [text("t4c", "k4")], "c");
+    const copy = page("copy", [stale, gone]);
+    (globalThis as unknown as { figma: unknown }).figma = {
+      currentPage: copy,
+      getNodeByIdAsync: async (id: string) => (id === "src" ? src : null),
+      ui: { postMessage: vi.fn() },
+    };
+
+    const result = await updateCopyFrames({ correlationId: "u4", sourcePageId: "src" });
+
+    expect(result.ok).toBe(false);
+    expect(result.error).toMatch(/font load failed/);
+    expect(stale.remove).not.toHaveBeenCalled();
+    expect(gone.remove).not.toHaveBeenCalled();
+    expect(copy.children.map((c) => c.id)).toEqual(["b2", "c2"]);
+  });
+
   it("refuses a copy without the mapping instead of guessing", async () => {
     const src = page("src", [frame("a", [])]);
     const copy = page("copy", [frame("a2", [])]);

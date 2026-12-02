@@ -33,7 +33,12 @@
     type PushContext,
   } from "$ui/lib/logic/pushFlow";
   import { settleQuery, type QueryOutcome } from "$ui/lib/logic/queryResult";
-  import { persistSuggestedKeys } from "$ui/lib/logic/persistSuggestions";
+  import {
+    persistSuggestedKeys,
+    suggestionAttemptKey,
+    suggestionsToPersist,
+    uploadReady,
+  } from "$ui/lib/logic/persistSuggestions";
   import PushConflictItem from "$ui/lib/components/domain/PushConflictItem.svelte";
   import type { PushConflictResolution } from "$ui/lib/logic/pushFlow";
   import ViewHeader from "$ui/lib/components/domain/ViewHeader.svelte";
@@ -133,24 +138,49 @@
   const pendingSuggestions = $derived(appState.value.pendingSuggestions);
   let persistingKeys = $state(false);
   let persistError = $state<string | null>(null);
-  // Written once per node per visit — a failed write must not retry in a loop.
+  // Each (node, suggestion) is written once per visit — a failed write must
+  // not retry in a loop; "Try again" clears the record. Keyed by the
+  // suggestion too, so a suggestion that changes during the visit is written.
   const persistAttempted = new Set<string>();
+  // Bumped by "Try again" so the effect below runs again.
+  let persistRetry = $state(0);
   $effect(() => {
+    void persistRetry;
     const pending = pendingSuggestions;
-    const ids = selectedNodes
-      .filter((n) => pending.has(n.id) && !persistAttempted.has(n.id))
-      .map((n) => n.id);
+    const ids = suggestionsToPersist(
+      selectedNodes.map((n) => n.id),
+      pending,
+      persistAttempted,
+    );
     if (ids.length === 0 || persistingKeys) return;
-    for (const id of ids) persistAttempted.add(id);
+    for (const id of ids) {
+      const s = pending.get(id);
+      if (s) persistAttempted.add(suggestionAttemptKey(id, s));
+    }
     persistingKeys = true;
+    persistError = null;
     void persistSuggestedKeys(pending, ids).then((r) => {
       persistingKeys = false;
       if (!r.ok) {
-        persistError =
-          "Couldn't save the suggested key names to the file. Go back and open Upload again.";
+        persistError = "Couldn't save the suggested key names to the file.";
       }
     });
   });
+  function retryPersist(): void {
+    persistAttempted.clear();
+    persistError = null;
+    persistRetry++;
+  }
+  // Upload waits for the suggested keys (review #108): while they are being
+  // written, or after a failed write, a push would leave those strings out.
+  const canUpload = $derived(
+    uploadReady({
+      persisting: persistingKeys,
+      persistFailed: persistError !== null,
+      selectedIds: selectedNodes.map((n) => n.id),
+      pending: pendingSuggestions,
+    }),
+  );
   const connectedNodes = $derived(
     selectedNodes.filter(
       (n) => n.key && n.key.trim().length > 0 && !pendingSuggestions.has(n.id),
@@ -300,6 +330,7 @@
       client,
       apiUrl: auth.value.apiUrl,
       apiKey: auth.value.apiKey,
+      projectId: auth.value.projectId ?? null,
       language,
       branch: branch || undefined,
       hasNamespacesEnabled,
@@ -369,6 +400,8 @@
   }
 
   async function startPush(): Promise<void> {
+    // Same gate as the button — no other path may push a partial selection.
+    if (!canUpload) return;
     const ctx = buildContext();
     if (!ctx) {
       errorMessage = "Not connected to Tolgee.";
@@ -580,7 +613,7 @@
         snapshot.diff,
         snapshot.connectedNodes,
         canonical,
-        hasNamespacesEnabled,
+        ctx.hasNamespacesEnabled,
       ),
     });
 
@@ -611,21 +644,24 @@
     // rate-limit budget. Tolgee's text, not the canvas text: a key kept on a
     // conflict still has the server's text. No canonical read-back → nothing
     // is patched (the index reloads on schedule).
+    // Everything from `ctx` — captured at the Upload click, not read live: a
+    // switch to another page/language mid-push must not file these texts
+    // under the other language's index (review #108).
     noteKeysPushed(
       qc,
       {
-        apiUrl: auth.value.apiUrl,
-        projectId: auth.value.projectId ?? null,
-        language: language || undefined,
-        branch: branch || undefined,
+        apiUrl: ctx.apiUrl,
+        projectId: ctx.projectId,
+        language: ctx.language || undefined,
+        branch: ctx.branch,
       },
-      pushedIndexTexts(snapshot.connectedNodes, canonical, hasNamespacesEnabled),
+      pushedIndexTexts(snapshot.connectedNodes, canonical, ctx.hasNamespacesEnabled),
     );
     // Re-pull the project's namespaces: this push may have created a brand-new
     // one server-side, and the namespace picker (Index rows / bulk "Set
     // namespace") must offer it even when no selected node carries it.
     // Best-effort — never blocks the done state.
-    if (hasNamespacesEnabled) void refreshNamespaces(ctx.client);
+    if (ctx.hasNamespacesEnabled) void refreshNamespaces(ctx.client);
     stage = "done";
   }
 
@@ -684,6 +720,7 @@
   <div class="flex-1 overflow-auto p-3 space-y-3">
     {#if persistError}
       <Message variant="error">{persistError}</Message>
+      <Button size="sm" variant="outline" onclick={retryPersist}>Try again</Button>
     {:else if persistingKeys}
       <!-- Suggested key names are being written into the file first (see the
            effect above) — the strings they belong to join `connectedNodes`
@@ -940,7 +977,7 @@
       <Button onclick={backToIndex}>OK</Button>
     {:else if stage === "idle" && diff}
       <Button variant="ghost" onclick={backToIndex}>Cancel</Button>
-      <Button onclick={startPush} disabled={noTextChanges && !screenshotOnlyUpload}>
+      <Button onclick={startPush} disabled={!canUpload || (noTextChanges && !screenshotOnlyUpload)}>
         Upload to Tolgee
       </Button>
     {/if}

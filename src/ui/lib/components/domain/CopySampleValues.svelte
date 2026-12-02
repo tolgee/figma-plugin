@@ -6,6 +6,7 @@
   import { Input } from "$ui/lib/components/ui";
   import { requestPageConnectedNodes } from "$ui/lib/api/pageNodes";
   import { applyTranslationsRequest } from "$ui/lib/logic/copyApply";
+  import { appState } from "$ui/lib/stores/app.svelte";
   import {
     type SampleField,
     buildSampleUpdates,
@@ -39,10 +40,18 @@
     }
     status = "saving";
     message = null;
+    // The scan below reads whatever page is current when it runs — a switch
+    // to another copy meanwhile would write this value there (review #108).
+    const visit = appState.pageVisit();
     try {
       // Every text with this key on the copy page — a full read of the page's
       // connected texts (1–2 s on a very large copy), only when saving.
       const onPage = await requestPageConnectedNodes();
+      if (appState.pageVisit() !== visit) {
+        status = "error";
+        message = "Not saved — you switched pages. Open the copy and try again.";
+        return;
+      }
       const targets = onPage.filter((n) => n.connected && sameKey(n, node));
       const { updates, failed } = buildSampleUpdates(
         targets.length > 0 ? targets : [node],

@@ -8,6 +8,10 @@ import {
   type CopyPage,
   type CopyTranslations,
   topUpCopyTranslations,
+  isCopyRecreateBusy,
+  isCopyRecreateInFlight,
+  releaseCopyRecreate,
+  reserveCopyRecreate,
   withTimeout,
 } from "$ui/lib/logic/copyApply";
 import { pullDiff } from "$ui/lib/logic/pullDiff";
@@ -222,6 +226,24 @@ describe("topUpCopyTranslations", () => {
     );
     expect(result).toBe(fetched);
   });
+
+  it("gives up on a top-up that never answers instead of leaving Create copy stuck", async () => {
+    vi.useFakeTimers();
+    try {
+      const fetched = fetchedWith([]);
+      fetchAllTranslationsMock.mockReturnValue(new Promise<never>(() => {}));
+      const pending = topUpCopyTranslations(
+        client,
+        [page([makeNode({ key: "fresh" })])],
+        fetched,
+        undefined,
+      );
+      await vi.advanceTimersByTimeAsync(2 * 60_000 + 1);
+      await expect(pending).resolves.toBe(fetched);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
 describe("withTimeout", () => {
@@ -370,6 +392,30 @@ describe("sample values carried over a Recreate", () => {
     expect(updates[0]?.paramsValues).toEqual({ name: "John" });
   });
 
+  it("a plural count the original plugin stored beats the source's count in the new format", () => {
+    const icu = "{count, plural, one {# dog} other {# dogs}}";
+    // Clone: the source page's count "1", stored the new way.
+    const cloneNode = makeNode({
+      key: "dogs",
+      isPlural: true,
+      translation: icu,
+      paramsValues: { count: "1" },
+    });
+    // Old copy: "3", stored only the original plugin's way.
+    const samples = sampleValuesByKey([{ key: "dogs", pluralParamValue: "3" }]);
+    const [page] = withCarriedSamples([{ pageId: "p", language: "en", nodes: [cloneNode] }], samples);
+    if (!page) throw new Error("expected a page");
+
+    const { updates } = buildCopyUpdates(
+      page.nodes,
+      { [nsKeyIndex(undefined, "dogs")]: { text: icu, isPlural: true } },
+      "en",
+    );
+    expect(updates[0]?.text).toBe("3 dogs");
+    expect(updates[0]?.paramsValues).toEqual({ count: "3" });
+    expect(updates[0]?.pluralParamValue).toBe("3");
+  });
+
   it("leaves nodes whose key the old copy didn't have on the source's values", () => {
     const fresh = makeNode({ key: "new", paramsValues: { name: "Zuzko" } });
     const [page] = withCarriedSamples(
@@ -377,5 +423,28 @@ describe("sample values carried over a Recreate", () => {
       sampleValuesByKey([{ key: "hello", paramsValues: { name: "John" } }]),
     );
     expect(page?.nodes[0]?.paramsValues).toEqual({ name: "Zuzko" });
+  });
+});
+
+describe("Recreate reservation", () => {
+  it("claims the copy at the click so Update changed / a second Recreate can't start during the preflight", () => {
+    const token = reserveCopyRecreate();
+    expect(token).not.toBeNull();
+    expect(isCopyRecreateBusy()).toBe(true);
+    // Only a running job counts as in flight (the staleness check keys on it).
+    expect(isCopyRecreateInFlight()).toBe(false);
+    expect(reserveCopyRecreate()).toBeNull();
+    releaseCopyRecreate(token as symbol);
+    expect(isCopyRecreateBusy()).toBe(false);
+  });
+
+  it("a stale token can't release a newer reservation", () => {
+    const first = reserveCopyRecreate() as symbol;
+    releaseCopyRecreate(first);
+    const second = reserveCopyRecreate() as symbol;
+    releaseCopyRecreate(first);
+    expect(isCopyRecreateBusy()).toBe(true);
+    releaseCopyRecreate(second);
+    expect(isCopyRecreateBusy()).toBe(false);
   });
 });

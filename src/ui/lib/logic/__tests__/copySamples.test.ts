@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import type { NodeInfo } from "$shared/types";
-import { buildSampleUpdates, invalidSample, sameKey, sampleFields } from "../copySamples";
+import { buildSampleUpdates, invalidSample, sameKey, sampleFields, sampleParamNames } from "../copySamples";
 
 function node(overrides: Partial<NodeInfo> = {}): NodeInfo {
   return {
@@ -31,6 +31,18 @@ describe("sampleFields", () => {
       pluralParamValue: "3",
     });
     expect(sampleFields(plural)).toEqual([{ name: "count", value: "3", plural: true }]);
+  });
+
+  it("offers a param that appears only in the FIRST plural variant", () => {
+    const plural = node({
+      translation: "{count, plural, one {{name} liked your photo} other {# people liked your photo}}",
+      isPlural: true,
+      paramsValues: { count: "1" },
+    });
+    expect(sampleFields(plural)).toEqual([
+      { name: "count", value: "1", plural: true },
+      { name: "name", value: "", plural: false },
+    ]);
   });
 
   it("is empty for plain strings and for unconnected ones", () => {
@@ -97,5 +109,23 @@ describe("sameKey", () => {
   it("matches namespace + key, treating no namespace as empty", () => {
     expect(sameKey({ key: "k", ns: undefined }, { key: "k", ns: "" })).toBe(true);
     expect(sameKey({ key: "k", ns: "a" }, { key: "k", ns: "b" })).toBe(false);
+  });
+});
+
+describe("sampleParamNames", () => {
+  it("reads params from every plural/select variant, not the selectors or the variant text", () => {
+    expect(sampleParamNames("{count, plural, one {{name} liked} other {{name} and # others}}")).toEqual([
+      "name",
+    ]);
+    expect(sampleParamNames("{g, select, male {he} female {she} other {{who}}}")).toEqual(["who"]);
+  });
+
+  it("matches the quick regex on texts without plural/select", () => {
+    expect(sampleParamNames("Hi {first} {last}")).toEqual(["first", "last"]);
+    expect(sampleParamNames("{0} items")).toEqual([]);
+  });
+
+  it("falls back to the regex on a text the parser rejects", () => {
+    expect(sampleParamNames("{count, plural, one {{name}")).toEqual([]);
   });
 });

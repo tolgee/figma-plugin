@@ -9,7 +9,7 @@
   import { fetchBranches, isConfiguredBranchMissing } from "$ui/lib/api/branches";
   import { hydrateBranches } from "$ui/lib/api/pickers";
   import {
-    searchKeys,
+    searchKeysPage,
     connectInfoFromKey,
     type KeySearchResult,
   } from "$ui/lib/api/keys";
@@ -39,7 +39,7 @@
   import { keyContextForNode } from "$ui/lib/logic/prefillKey";
   import { cancelNodeSave } from "$ui/lib/logic/saveQueue";
   import { runWithConcurrency } from "$ui/lib/logic/asyncPool";
-  import { autoConnectConfirmHint, autoConnectSkipHint } from "$ui/lib/logic/autoConnectHint";
+  import { autoConnectConfirmHint, autoConnectSkipHint, withCurrentTexts } from "$ui/lib/logic/autoConnectHint";
 
   // Every bulk write below is the user's NEWER intent for its target rows —
   // drop any still-queued debounced inline edits for them so a later flush
@@ -577,6 +577,8 @@
   let matchResult = $state<{
     willConnect: number;
     notConnected: { text: string; ns: string; hint: string }[];
+    /** The final check with Tolgee failed — nothing is offered for connecting. */
+    verifyFailed?: boolean;
   } | null>(null);
   // Matches awaiting the user's confirm (applied by `applyMatches`).
   let pendingMatches: { node: NodeInfo; r: KeySearchResult }[] = [];
@@ -726,9 +728,9 @@
         candidates = exactIndex.get(canonicalFormatted(text)) ?? [];
       } else {
         try {
-          const res = await searchKeys(client, text, lang, AUTO_CONNECT_FUZZY_SIZE, branch);
-          truncated = res.length >= AUTO_CONNECT_FUZZY_SIZE;
-          candidates = res.filter((r) =>
+          const page = await searchKeysPage(client, text, lang, AUTO_CONNECT_FUZZY_SIZE, branch);
+          truncated = page.pageFull;
+          candidates = page.keys.filter((r) =>
             [r.translation, r.baseTranslation, r.name].some((c) => sameFormattedText(c, text)),
           );
         } catch {
@@ -771,6 +773,7 @@
     // connected keys, now also returning the current texts) before anything
     // is written.
     let confirmed = matches;
+    let verifyFailed = false;
     if (exactIndex && matches.length > 0) {
       const nsEnabled = auth.value.namespacesEnabled;
       const sigOf = (r: KeySearchResult): string =>
@@ -792,36 +795,42 @@
         matching = false;
         return;
       }
-      // `null` = the check itself failed → fail-safe, keep the matches as
-      // before (never block auto-connect on a transient error).
-      if (info) {
-        confirmed = [];
-        const reported = new Set<string>();
-        for (const m of matches) {
-          const sig = sigOf(m.r);
-          const text = textOfNode(m.node).trim();
-          const hint = autoConnectConfirmHint({
-            text,
-            keyName: m.r.name,
-            missing: info.missing.has(sig),
-            currentTexts: info.texts.get(sig),
-          });
-          if (!hint) {
-            confirmed.push(m);
-            continue;
-          }
-          const ns = m.node.ns ?? "";
-          if (reported.has(`${ns}\0${text}`)) continue;
-          reported.add(`${ns}\0${text}`);
-          notConnected.push({ text, ns, hint });
+      // `null` = the check itself failed (error response or dropped
+      // connection). Nothing is connected unverified: a match against a key
+      // deleted or edited since the index was loaded would store a stale
+      // text that a later Push offers to write back over the newer one.
+      confirmed = [];
+      verifyFailed = !info;
+      const reported = new Set<string>();
+      for (const m of matches) {
+        const sig = sigOf(m.r);
+        const text = textOfNode(m.node).trim();
+        const hint = info
+          ? autoConnectConfirmHint({
+              text,
+              keyName: m.r.name,
+              missing: info.missing.has(sig),
+              currentTexts: info.texts.get(sig),
+            })
+          : "Couldn't confirm this match with Tolgee — run Auto-connect again.";
+        if (!hint) {
+          // Store what Tolgee holds now, not the possibly older index text.
+          confirmed.push(
+            info ? { node: m.node, r: withCurrentTexts(m.r, info.texts.get(sig), lang ?? "", baseLang) } : m,
+          );
+          continue;
         }
+        const ns = m.node.ns ?? "";
+        if (reported.has(`${ns}\0${text}`)) continue;
+        reported.add(`${ns}\0${text}`);
+        notConnected.push({ text, ns, hint });
       }
     }
 
     // Show the preview; nothing is applied until the user confirms.
     pendingMatches = confirmed;
     matching = false;
-    matchResult = { willConnect: confirmed.length, notConnected };
+    matchResult = { willConnect: confirmed.length, notConnected, verifyFailed };
   }
 
   // Connect only the UNCONNECTED selected strings to the chosen key — already
@@ -1627,6 +1636,11 @@
         </Button>
       </div>
     {:else if matchResult}
+      {#if matchResult.verifyFailed}
+        <p class="mt-3 text-xs text-error">
+          Couldn't confirm the matches with Tolgee — try again.
+        </p>
+      {/if}
       <!-- Preview before applying: scannable summary (like the Push stats), then
            the detail list of the ones that would be skipped. -->
       <Card class="mt-3 border-0 bg-bg-secondary">

@@ -87,18 +87,25 @@ export async function fetchKeysInfo(
   const texts = new Map<string, Record<string, string | undefined>>();
   if (keys.length === 0) return { missing, texts };
 
-  const { data, error } = await client.POST("/v2/projects/keys/info", {
-    params: { query: { branch: branch || undefined } },
-    body: {
-      keys: keys.map((k) => ({
-        name: k.name,
-        namespace: effectiveNs(k.ns, namespacesEnabled),
-      })),
-      // Existence doesn't depend on a language, but the endpoint requires the
-      // field; the texts come back only for the tags listed here.
-      languageTags,
-    },
-  });
+  // A dropped connection (offline, VPN, CORS) throws instead of returning an
+  // error — the same "couldn't check" for callers; a throw would leave their
+  // spinners stuck.
+  const res = await client
+    .POST("/v2/projects/keys/info", {
+      params: { query: { branch: branch || undefined } },
+      body: {
+        keys: keys.map((k) => ({
+          name: k.name,
+          namespace: effectiveNs(k.ns, namespacesEnabled),
+        })),
+        // Existence doesn't depend on a language, but the endpoint requires the
+        // field; the texts come back only for the tags listed here.
+        languageTags,
+      },
+    })
+    .catch(() => null);
+  if (!res) return null;
+  const { data, error } = res;
   if (error || !data) return null; // fail-safe: never flag on error
 
   for (const k of data._embedded?.keys ?? []) {
