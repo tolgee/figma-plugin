@@ -64,15 +64,34 @@ export function suggestionAttemptKey(id: string, s: SuggestedKey): string {
   return `${id}\0${s.ns}\0${s.key}`;
 }
 
-/** The selected nodes whose current suggestion hasn't been tried yet. */
+/** The LAST write attempt per node: which suggestion, and whether it failed. */
+export type SuggestionAttempt = { attempt: string; failed: boolean };
+
+/** The selected nodes whose CURRENT suggestion isn't the one last tried —
+ *  never tried, or changed since (also back to an earlier one, A → B → A). */
 export function suggestionsToPersist(
   selectedIds: readonly string[],
   pending: ReadonlyMap<string, SuggestedKey>,
-  attempted: ReadonlySet<string>,
+  attempts: ReadonlyMap<string, SuggestionAttempt>,
 ): string[] {
   return selectedIds.filter((id) => {
     const s = pending.get(id);
-    return s !== undefined && !attempted.has(suggestionAttemptKey(id, s));
+    return s !== undefined && attempts.get(id)?.attempt !== suggestionAttemptKey(id, s);
+  });
+}
+
+/** Whether a selected node's current suggestion failed to save — tracked per
+ *  node, so a later batch that succeeds doesn't hide the failure (and its
+ *  "Try again") while Upload keeps waiting for that node (review #108). */
+export function hasFailedSuggestion(
+  selectedIds: readonly string[],
+  pending: ReadonlyMap<string, SuggestedKey>,
+  attempts: ReadonlyMap<string, SuggestionAttempt>,
+): boolean {
+  return selectedIds.some((id) => {
+    const s = pending.get(id);
+    const last = attempts.get(id);
+    return s !== undefined && last !== undefined && last.failed && last.attempt === suggestionAttemptKey(id, s);
   });
 }
 

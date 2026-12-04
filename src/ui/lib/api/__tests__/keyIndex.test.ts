@@ -335,6 +335,23 @@ describe("review #108 — base language and the newest-keys race", () => {
   });
 });
 
+describe("review #108 round 3 — the newest-keys request failing", () => {
+  it("returns the cache as it is now, with a push that landed meanwhile", async () => {
+    const qc = new QueryClient();
+    const params = { apiUrl: "https://app.tolgee.io", projectId: 10, language: "cs" };
+    qc.setQueryData(keyIndexQueryKey(params), [{ ...k(1), translation: "staré" }]);
+    globalThis.fetch = vi.fn(async (_input: unknown) => {
+      noteKeysPushed(qc, { ...params, branch: undefined }, [{ name: "key1", namespace: null, text: "nové" }]);
+      throw new Error("offline");
+    }) as unknown as typeof fetch;
+    const client = createTolgeeClient("https://app.tolgee.io", "k");
+
+    const keys = await fetchKeyIndexWithNewest(qc, client, params);
+
+    expect(keys?.find((x) => x.id === 1)?.translation).toBe("nové");
+  });
+});
+
 describe("topUpKeyIndex", () => {
   const params = { apiUrl: "https://app.tolgee.io", projectId: 7, language: "cs" };
 

@@ -443,6 +443,10 @@
         if (!result.ok) {
           stage = "error";
           errorMessage = result.error ?? "Failed to update the copy.";
+          // The fresh frames are already in place (in the source language);
+          // Update changed again would find nothing to replace, so "Try
+          // again" downloads the translations instead (review #108).
+          if (result.framesCommitted) lastFailedAction = "download";
           return;
         }
         stage = "idle";

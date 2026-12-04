@@ -27,6 +27,7 @@ vi.mock("$ui/lib/bus", () => ({
 }));
 
 import {
+  hasFailedSuggestion,
   persistSuggestedKeys,
   suggestionAttemptKey,
   suggestionsToPersist,
@@ -97,10 +98,38 @@ describe("upload gating on suggested keys", () => {
   });
 
   it("writes a suggestion that changed during the visit, but never retries the same one", () => {
-    const attempted = new Set([suggestionAttemptKey("a", { key: "home.title", ns: "" })]);
-    expect(suggestionsToPersist(["a", "b"], pending, attempted)).toEqual(["b"]);
+    const attempts = new Map([
+      ["a", { attempt: suggestionAttemptKey("a", { key: "home.title", ns: "" }), failed: true }],
+    ]);
+    expect(suggestionsToPersist(["a", "b"], pending, attempts)).toEqual(["b"]);
     // Layer renamed → a different suggestion for the same node is written.
     const renamed = new Map([["a", { key: "home.heading", ns: "" }]]);
-    expect(suggestionsToPersist(["a"], renamed, attempted)).toEqual(["a"]);
+    expect(suggestionsToPersist(["a"], renamed, attempts)).toEqual(["a"]);
+  });
+
+  it("writes a suggestion that changed back (A → B → A) instead of waiting forever", () => {
+    // Review #108: with every attempt remembered, A was "already tried" and
+    // Upload stayed disabled with no message.
+    const attempts = new Map([
+      ["a", { attempt: suggestionAttemptKey("a", { key: "home.heading", ns: "" }), failed: false }],
+    ]);
+    expect(suggestionsToPersist(["a"], pending, attempts)).toEqual(["a"]);
+  });
+
+  it("keeps a failure visible until that node is saved, whatever other batches do", () => {
+    // Review #108: a later batch that succeeded cleared the error and its
+    // "Try again" while Upload still waited for the failed node.
+    const attempts = new Map([
+      ["a", { attempt: suggestionAttemptKey("a", { key: "home.title", ns: "" }), failed: true }],
+      ["b", { attempt: suggestionAttemptKey("b", { key: "home.cta", ns: "web" }), failed: false }],
+    ]);
+    expect(hasFailedSuggestion(["a", "b"], pending, attempts)).toBe(true);
+    // Only "b" selected → its failure-free state shows no error.
+    expect(hasFailedSuggestion(["b"], pending, attempts)).toBe(false);
+    // "a" now suggests something else → that new suggestion gets its own try.
+    const renamed = new Map([["a", { key: "home.heading", ns: "" }]]);
+    expect(hasFailedSuggestion(["a"], renamed, attempts)).toBe(false);
+    // "a" saved (no longer pending) → no error.
+    expect(hasFailedSuggestion(["a"], new Map(), attempts)).toBe(false);
   });
 });

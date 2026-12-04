@@ -6,7 +6,7 @@ import type { TolgeeClient } from "$ui/lib/api/client";
 import { fetchAllTranslations, type PulledKey } from "$ui/lib/api/pull";
 import { nextCorrelationId, on, send } from "$ui/lib/bus";
 import { createIdleTimeout } from "$ui/lib/busRequest";
-import { pluralNameOf } from "$ui/lib/logic/copySamples";
+import { mergeCarriedSamples, type SampleValues } from "$shared/carriedSamples";
 import { nsKeyIndex } from "$ui/lib/logic/namespaces";
 
 /**
@@ -234,8 +234,7 @@ export function buildCopyUpdates(
   return { updates, skipped };
 }
 
-/** A copy text's sample ICU values (`{name}` → "John", plural count). */
-export type SampleValues = { paramsValues?: Record<string, string>; pluralParamValue?: string };
+export type { SampleValues };
 
 /**
  * Sample values per key, read off an EXISTING copy right before it is
@@ -271,16 +270,7 @@ export function withCarriedSamples(pages: CopyPage[], samples: Map<string, Sampl
     nodes: page.nodes.map((node) => {
       const carried = samples.get(nsKeyIndex(node.ns, node.key));
       if (!carried) return node;
-      const merged: NodeInfo = { ...node, ...carried };
-      // A count the ORIGINAL plugin stored lives only in `pluralParamValue`,
-      // while the clone may hold the source's count in `paramsValues` — which
-      // `sampleFields` / rendering read FIRST, so the source's "1" would beat
-      // the copy's "3". Write the carried count into both (review #108).
-      const pluralName = pluralNameOf(merged);
-      if (pluralName && carried.pluralParamValue && carried.paramsValues?.[pluralName] === undefined) {
-        merged.paramsValues = { ...(merged.paramsValues ?? {}), [pluralName]: carried.pluralParamValue };
-      }
-      return merged;
+      return mergeCarriedSamples(node, carried);
     }),
   }));
 }
@@ -444,7 +434,9 @@ export function finishCopyRecreate(opts: {
   loadTranslations: ((pages: CopyPage[]) => Promise<Record<string, CopyTranslations>>) | null;
   /** `phase` names what the run is doing (see `copyPhaseLabel`). */
   onProgress?: (current: number, total: number, phase: string) => void;
-  onDone?: (result: { ok: boolean; error?: string; skipped?: number }) => void;
+  /** `framesCommitted`: main already put the fresh frames in place — only
+   *  the translations step failed, so redoing the frames won't help. */
+  onDone?: (result: { ok: boolean; error?: string; skipped?: number; framesCommitted?: boolean }) => void;
   /** Phase timer started by the initiating view; this job closes the phases
    *  it runs and logs the one-line summary when the run succeeds. */
   perf?: PhaseTimer;
@@ -462,7 +454,12 @@ export function finishCopyRecreate(opts: {
   // result arrives. The render/apply continuation below is still writing the
   // fresh page then; un-marking early let a second Recreate start and delete
   // the page the first one was midway through writing.
-  const settle = (result: { ok: boolean; error?: string; skipped?: number }): void => {
+  const settle = (result: {
+    ok: boolean;
+    error?: string;
+    skipped?: number;
+    framesCommitted?: boolean;
+  }): void => {
     // Only clear if this job is still the current one — a later recreate that
     // somehow started must not be un-marked by an older job settling.
     if (inFlightRecreate === opts.correlationId) inFlightRecreate = null;
@@ -514,7 +511,7 @@ export function finishCopyRecreate(opts: {
           (done, total) => opts.onProgress?.(done, total, "writing"),
         );
         if (!applied.ok) {
-          settle({ ok: false, error: applied.error ?? "Failed to recreate the copy." });
+          settle({ ok: false, error: applied.error ?? "Failed to recreate the copy.", framesCommitted: true });
           return;
         }
         skipped = applied.skipped;
@@ -531,6 +528,8 @@ export function finishCopyRecreate(opts: {
       settle({
         ok: false,
         error: err instanceof Error ? err.message : "Failed to recreate the copy.",
+        // Thrown only after main reported success (fetch / apply step).
+        framesCommitted: true,
       });
     });
   });

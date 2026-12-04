@@ -38,7 +38,12 @@ function frame(id: string, texts: ReturnType<typeof text>[], sourceId?: string) 
       const kids = f.parent?.children;
       if (kids) kids.splice(kids.indexOf(f), 1);
     }),
-    clone: (): unknown => frame(`${id}-clone`, texts.map((t) => text(`${t.id}-clone`, t.characters))),
+    // Like Figma: a clone keeps its texts' pluginData.
+    clone: (): unknown =>
+      frame(
+        `${id}-clone`,
+        texts.map((t) => ({ ...text(`${t.id}-clone`, t.characters), getPluginData: t.getPluginData })),
+      ),
   };
   return f;
 }
@@ -169,6 +174,41 @@ describe("updateCopyFrames", () => {
     expect(result.ok).toBe(true);
     const hello = result.pages?.[0]?.nodes.find((n) => n.key === "hello");
     expect(hello?.paramsValues).toEqual({ name: "John" });
+  });
+
+  it("a plural count the ORIGINAL plugin stored is carried over ahead of the source's count", async () => {
+    // Review #108: the old plugin kept the count only in `pluralParamValue`;
+    // the fresh clone holds the source's count in `paramsValues`, which
+    // rendering reads first — so the copy's "3" lost to the source's "1".
+    const plural = "{count, plural, one {# item} other {# items}}";
+    const srcText = {
+      ...text("t1", "items"),
+      getPluginData: (k: string) =>
+        k === TOLGEE_NODE_INFO
+          ? JSON.stringify({ key: "items", connected: true, isPlural: true, translation: plural, paramsValues: { count: "1" } })
+          : "",
+    };
+    const src = page("src", [frame("a", [srcText, text("t2", "extra")])]);
+    const copyText = {
+      ...text("t1c", "items"),
+      getPluginData: (k: string) =>
+        k === TOLGEE_NODE_INFO
+          ? JSON.stringify({ key: "items", connected: true, isPlural: true, translation: plural, pluralParamValue: "3" })
+          : "",
+    };
+    const copy = page("copy", [frame("a2", [copyText], "a")]);
+    (globalThis as unknown as { figma: unknown }).figma = {
+      currentPage: copy,
+      getNodeByIdAsync: async () => src,
+      ui: { postMessage: vi.fn() },
+    };
+
+    const result = await updateCopyFrames({ correlationId: "u-plural", sourcePageId: "src", language: "en" });
+
+    expect(result.ok).toBe(true);
+    const items = result.pages?.[0]?.nodes.find((n) => n.key === "items");
+    expect(items?.pluralParamValue).toBe("3");
+    expect(items?.paramsValues).toEqual({ count: "3" });
   });
 
   it("if processing the fresh clones fails, the clones go and the old frames stay untouched", async () => {

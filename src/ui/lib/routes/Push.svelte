@@ -34,9 +34,11 @@
   } from "$ui/lib/logic/pushFlow";
   import { settleQuery, type QueryOutcome } from "$ui/lib/logic/queryResult";
   import {
+    hasFailedSuggestion,
     persistSuggestedKeys,
     suggestionAttemptKey,
     suggestionsToPersist,
+    type SuggestionAttempt,
     uploadReady,
   } from "$ui/lib/logic/persistSuggestions";
   import PushConflictItem from "$ui/lib/components/domain/PushConflictItem.svelte";
@@ -137,39 +139,56 @@
   // — the diff must never describe keys the document doesn't hold.
   const pendingSuggestions = $derived(appState.value.pendingSuggestions);
   let persistingKeys = $state(false);
-  let persistError = $state<string | null>(null);
-  // Each (node, suggestion) is written once per visit — a failed write must
-  // not retry in a loop; "Try again" clears the record. Keyed by the
-  // suggestion too, so a suggestion that changes during the visit is written.
-  const persistAttempted = new Set<string>();
-  // Bumped by "Try again" so the effect below runs again.
-  let persistRetry = $state(0);
+  // The last write attempt per node (review #108): a failed write must not
+  // retry in a loop ("Try again" forgets the failures), a CHANGED suggestion
+  // is written again, and a failure stays visible until that node is saved —
+  // another batch succeeding meanwhile doesn't hide it.
+  const persistAttempts = new Map<string, SuggestionAttempt>();
+  // Bumped whenever `persistAttempts` changes (a plain Map isn't reactive).
+  let persistAttemptsVersion = $state(0);
   $effect(() => {
-    void persistRetry;
+    void persistAttemptsVersion; // re-run after "Try again"
     const pending = pendingSuggestions;
     const ids = suggestionsToPersist(
       selectedNodes.map((n) => n.id),
       pending,
-      persistAttempted,
+      persistAttempts,
     );
     if (ids.length === 0 || persistingKeys) return;
+    const batch = new Map<string, string>();
     for (const id of ids) {
       const s = pending.get(id);
-      if (s) persistAttempted.add(suggestionAttemptKey(id, s));
+      if (!s) continue;
+      const attempt = suggestionAttemptKey(id, s);
+      batch.set(id, attempt);
+      persistAttempts.set(id, { attempt, failed: false });
     }
     persistingKeys = true;
-    persistError = null;
     void persistSuggestedKeys(pending, ids).then((r) => {
-      persistingKeys = false;
       if (!r.ok) {
-        persistError = "Couldn't save the suggested key names to the file.";
+        for (const [id, attempt] of batch) {
+          // Only if this is still the node's latest attempt.
+          if (persistAttempts.get(id)?.attempt === attempt) persistAttempts.set(id, { attempt, failed: true });
+        }
       }
+      persistAttemptsVersion++;
+      persistingKeys = false;
     });
   });
+  const persistFailed = $derived.by(() => {
+    void persistAttemptsVersion;
+    return hasFailedSuggestion(
+      selectedNodes.map((n) => n.id),
+      pendingSuggestions,
+      persistAttempts,
+    );
+  });
+  const persistError = $derived(
+    persistFailed ? "Couldn't save the suggested key names to the file." : null,
+  );
   function retryPersist(): void {
-    persistAttempted.clear();
-    persistError = null;
-    persistRetry++;
+    for (const [id, a] of persistAttempts) if (a.failed) persistAttempts.delete(id);
+    persistAttemptsVersion++;
   }
   // Upload waits for the suggested keys (review #108): while they are being
   // written, or after a failed write, a push would leave those strings out.

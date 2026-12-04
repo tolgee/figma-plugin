@@ -213,7 +213,8 @@ export async function fetchKeyIndexWithNewest(
   try {
     newest = await fetchNewestKeys(client, p);
   } catch {
-    return index;
+    // The cache as it is NOW — a push may have patched it meanwhile.
+    return qc.getQueryData<KeySearchResult[] | null>(opts.queryKey) ?? index;
   }
   // Merge into the cache AS IT IS NOW, not the copy read before the await: a
   // push finishing meanwhile patched its texts in (`noteKeysPushed`), and

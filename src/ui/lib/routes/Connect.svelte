@@ -34,6 +34,7 @@
   import { connectedKeySig, effectiveNs, fetchKeysInfo } from "$ui/lib/api/keyExistence";
   import { withCurrentTexts } from "$ui/lib/logic/autoConnectHint";
   import { createQuery, useQueryClient } from "@tanstack/svelte-query";
+  import { onDestroy } from "svelte";
   import { cn } from "$ui/lib/utils";
   import KeyRound from "lucide-svelte/icons/key-round";
   import ChevronLeft from "lucide-svelte/icons/chevron-left";
@@ -248,6 +249,12 @@
   // The key being checked before connecting, and a key Tolgee says is gone.
   let connectingId = $state<number | null>(null);
   let goneKeyId = $state<number | null>(null);
+  // Set when this screen closes: a check still running then must connect
+  // nothing — the user may already be connecting ANOTHER string (review #108).
+  let destroyed = false;
+  onDestroy(() => {
+    destroyed = true;
+  });
 
   /**
    * Connect to `r` — after one quick `keys/info` check (review #108): the
@@ -275,9 +282,12 @@
           nsEnabled,
         )
       : null;
+    if (destroyed) return;
     connectingId = null;
-    // Left the view while checking — connect nothing.
+    // Left the view, or it now shows other strings — connect nothing.
     if (appState.value.route.name !== "connect") return;
+    const now = targets;
+    if (now.length !== nodes.length || now.some((n, i) => n.id !== nodes[i]?.id)) return;
     const sig = connectedKeySig(effectiveNs(r.namespace ?? undefined, nsEnabled), r.name);
     if (info?.missing.has(sig)) {
       goneKeyId = r.id;

@@ -151,6 +151,26 @@ describe("finishCopyRecreate — survives the initiating view unmounting", () =>
     expect(sent.some((m) => m.type === "notify")).toBe(false);
   });
 
+  it("a translations fetch that fails AFTER the frames are in place says so (framesCommitted)", async () => {
+    // Review #108: after Update changed the frames are already replaced, so
+    // "Try again" must download the translations instead of updating again.
+    const done = vi.fn();
+    finishCopyRecreate({
+      correlationId: "rc-fetch-fail",
+      loadTranslations: async () => {
+        throw new Error("offline");
+      },
+      onDone: done,
+    });
+    emit("create-copy-result", {
+      correlationId: "rc-fetch-fail",
+      ok: true,
+      pages: [{ pageId: "p2", language: "cs", nodes: [makeNode()] }],
+    });
+    await flushAsync();
+    expect(done).toHaveBeenCalledWith({ ok: false, error: "offline", framesCommitted: true });
+  });
+
   it("ignores results for other correlation ids", async () => {
     const done = vi.fn();
     finishCopyRecreate({ correlationId: "rc4", loadTranslations: null, onDone: done });
@@ -248,6 +268,7 @@ describe("recreate re-entrancy", () => {
       expect(done).toHaveBeenCalledWith({
         ok: false,
         error: expect.stringContaining("Timed out loading translations"),
+        framesCommitted: true,
       });
       expect(isCopyRecreateInFlight()).toBe(false);
     } finally {

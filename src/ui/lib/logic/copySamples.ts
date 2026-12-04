@@ -1,5 +1,5 @@
 import { renderIcuForNode } from "$shared/interpolate";
-import { getTolgeeFormat } from "$shared/tolgeeFormat";
+import { pluralNameOf } from "$shared/carriedSamples";
 import type { NodeInfo } from "$shared/types";
 import { extractParamNames, icuParamNames } from "$ui/lib/logic/icuParams";
 
@@ -20,11 +20,7 @@ import { extractParamNames, icuParamNames } from "$ui/lib/logic/icuParams";
 
 export type SampleField = { name: string; value: string; plural: boolean };
 
-/** The plural variable's name, or null for a non-plural string. */
-export function pluralNameOf(node: Pick<NodeInfo, "isPlural" | "translation">): string | null {
-  if (!node.isPlural) return null;
-  return getTolgeeFormat(node.translation ?? "", true, false).parameter ?? "value";
-}
+export { pluralNameOf };
 
 /**
  * The fillable parameters of a copy text — every `{param}` in ANY plural /

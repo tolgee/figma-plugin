@@ -7,6 +7,7 @@ import {
 } from "$main/handlers/createCopy";
 import type { IgnoreSettings } from "$main/nodes/filter";
 import { collectConnectedKeyRefs, findTaggedTextNodes } from "$main/nodes/scan";
+import { mergeCarriedSamples, type SampleValues } from "$shared/carriedSamples";
 import { nsKeyIndex } from "$shared/keyIndex";
 import { POST_CLONE_YIELD_BUDGET_MS } from "$main/nodes/yield";
 import { TOLGEE_COPY_SOURCE } from "$shared/constants";
@@ -110,12 +111,6 @@ export async function diffCopyFrames(sourcePage: PageNode, copyPage: PageNode): 
   return diff;
 }
 
-function stripUndefined<T extends object>(o: T): Partial<T> {
-  const out: Partial<T> = {};
-  for (const [k, v] of Object.entries(o)) if (v !== undefined) (out as Record<string, unknown>)[k] = v;
-  return out;
-}
-
 export type UpdateCopyFramesOptions = {
   correlationId: string;
   sourcePageId: string;
@@ -158,7 +153,7 @@ export async function updateCopyFrames(
   // Sample values the user set on the frames about to be replaced (language
   // copies may say "Hello, John" where the source says "Ahoj, Zuzko") —
   // read BEFORE removal and put back onto the fresh clones by key.
-  const samples = new Map<string, Pick<NodeInfo, "paramsValues" | "pluralParamValue">>();
+  const samples = new Map<string, SampleValues>();
   if (options.language) {
     for (const pair of diff.changed) {
       if (!("findAllWithCriteria" in pair.copy)) continue;
@@ -231,10 +226,11 @@ export async function updateCopyFrames(
     });
     skippedMissingFont.push(...processed.skippedMissingFont);
     // Sample values the user set on the replaced frames' texts are carried
-    // over onto their fresh clones (see `sampleValuesByKey` in the UI).
+    // over onto their fresh clones (see `sampleValuesByKey` in the UI) — the
+    // same merge as Recreate, legacy plural counts included (review #108).
     const nodes: NodeInfo[] = processed.nodes.map((info) => {
       const carried = samples.get(nsKeyIndex(info.ns, info.key));
-      return carried ? { ...info, ...stripUndefined(carried) } : info;
+      return carried ? mergeCarriedSamples(info, carried) : info;
     });
     for (const node of replaced) if (!node.removed) node.remove();
     for (const node of diff.removed) if (!node.removed) node.remove();
