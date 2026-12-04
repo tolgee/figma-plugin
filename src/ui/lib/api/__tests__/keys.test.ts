@@ -1,7 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { NodeInfo } from "$shared/types";
 import { createTolgeeClient } from "../client";
-import { connectInfoFromKey, searchKeys, type KeySearchResult } from "../keys";
+import {
+  connectInfoFromKey,
+  searchKeys,
+  searchKeysPage,
+  type KeySearchResult,
+} from "../keys";
 
 type FetchMock = ReturnType<typeof vi.fn>;
 
@@ -257,5 +262,30 @@ describe("connectInfoFromKey", () => {
       "en",
     );
     expect(bare.pluralParamValue).toBe("1");
+  });
+});
+
+describe("searchKeysPage", () => {
+  it("counts a page as full BEFORE dropping deleted keys", async () => {
+    // 3 requested, 3 returned, one recently deleted: still a full page —
+    // more matches may sit past it.
+    const keys = [
+      { id: 1, name: "a" },
+      { id: 2, name: "b", deletedAt: "2026-12-01T00:00:00Z" },
+      { id: 3, name: "c" },
+    ];
+    installFetchMock(async () => okResponse({ _embedded: { keys } }));
+    const client = createTolgeeClient("https://app.tolgee.io", "test-key");
+
+    const page = await searchKeysPage(client, "x", "en", 3);
+
+    expect(page.pageFull).toBe(true);
+    expect(page.keys.map((k) => k.name)).toEqual(["a", "c"]);
+  });
+
+  it("a short page is not full", async () => {
+    installFetchMock(async () => okResponse({ _embedded: { keys: [{ id: 1, name: "a" }] } }));
+    const client = createTolgeeClient("https://app.tolgee.io", "test-key");
+    expect((await searchKeysPage(client, "x", "en", 3)).pageFull).toBe(false);
   });
 });

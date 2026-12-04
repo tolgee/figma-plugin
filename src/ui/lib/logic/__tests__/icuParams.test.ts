@@ -1,5 +1,5 @@
 import type { NodeInfo } from "$shared/types";
-import { extractParamNames, hasRichFormat } from "$ui/lib/logic/icuParams";
+import { extractParamNames, hasRichFormat, icuParamNames } from "$ui/lib/logic/icuParams";
 import { describe, expect, it } from "vitest";
 
 describe("extractParamNames", () => {
@@ -86,5 +86,23 @@ describe("hasRichFormat", () => {
     // `characters` is the canvas text with formatting already applied; the
     // source `{…}` / tags live only on `translation`.
     expect(hasRichFormat(node({ translation: "plain", characters: "<b>rendered</b>" }))).toBe(false);
+  });
+});
+
+describe("icuParamNames (String details / copy sample editors)", () => {
+  const liked = "{count, plural, one {{name} liked your photo} other {# people liked your photo}}";
+
+  it("finds a param that is only in the FIRST plural variant (review #108)", () => {
+    expect(icuParamNames(liked, true)).toEqual(["count", "name"]);
+    expect(icuParamNames(liked, false)).toEqual(["name"]);
+  });
+
+  it("doesn't mistake select variant text for parameters", () => {
+    expect(icuParamNames("{g, select, male {he} other {{who}}}", true)).toEqual(["g", "who"]);
+  });
+
+  it("is null without plural/select or when the parser rejects the text — callers use their regex", () => {
+    expect(icuParamNames("Hi {name}", true)).toBeNull();
+    expect(icuParamNames("{count, plural, one {{name}", true)).toBeNull();
   });
 });
