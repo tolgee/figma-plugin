@@ -211,6 +211,26 @@ describe("updateCopyFrames", () => {
     expect(items?.paramsValues).toEqual({ count: "3" });
   });
 
+  it("a failure before any frame is touched comes back as an error result, not a hang", async () => {
+    // Review #108 (Dima): a throw while loading the pages escaped the try, so
+    // no result was sent and the progress bar waited 5 minutes.
+    const src = page("src", [frame("a", [text("t1", "k1")])]);
+    src.loadAsync = vi.fn(async () => {
+      throw new Error("page failed to load");
+    });
+    const copy = page("copy", [frame("a2", [text("t1c", "k1")], "a")]);
+    (globalThis as unknown as { figma: unknown }).figma = {
+      currentPage: copy,
+      getNodeByIdAsync: async () => src,
+      ui: { postMessage: vi.fn() },
+    };
+
+    const result = await updateCopyFrames({ correlationId: "u-load", sourcePageId: "src", language: "en" });
+
+    expect(result).toEqual({ ok: false, createdPageIds: [], error: "page failed to load" });
+    expect(copy.children.map((c) => c.id)).toEqual(["a2"]);
+  });
+
   it("if processing the fresh clones fails, the clones go and the old frames stay untouched", async () => {
     const src = page("src", [
       frame("b", [text("t2", "k2"), text("t3", "k3")]),

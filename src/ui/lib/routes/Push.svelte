@@ -165,11 +165,17 @@
     }
     persistingKeys = true;
     void persistSuggestedKeys(pending, ids).then((r) => {
-      if (!r.ok) {
-        for (const [id, attempt] of batch) {
-          // Only if this is still the node's latest attempt.
-          if (persistAttempts.get(id)?.attempt === attempt) persistAttempts.set(id, { attempt, failed: true });
-        }
+      for (const [id, attempt] of batch) {
+        // Only if this is still the node's latest attempt.
+        if (persistAttempts.get(id)?.attempt !== attempt) continue;
+        // Saved → forgotten: the node is no longer pending (App patched the
+        // selection on the same result, before this runs). If its key is
+        // cleared later, the suggestion is pending again and is written
+        // again instead of blocking Upload (review #108).
+        // Only once it's really no longer pending — never a write loop.
+        if (r.ok) {
+          if (!appState.value.pendingSuggestions.has(id)) persistAttempts.delete(id);
+        } else persistAttempts.set(id, { attempt, failed: true });
       }
       persistAttemptsVersion++;
       persistingKeys = false;

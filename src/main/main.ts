@@ -475,16 +475,27 @@ on("create-copy", async (msg) => {
 });
 
 on("update-copy-frames", async (msg) => {
-  const settings = await readMergedConfig();
-  const result = await updateCopyFrames(
-    {
-      correlationId: msg.correlationId,
-      sourcePageId: msg.sourcePageId,
-      language: msg.language,
-      namespacesEnabled: msg.namespacesEnabled,
-    },
-    settings,
-  );
+  // Always answer — an unanswered request leaves the progress bar up until
+  // the UI's 5-minute watchdog gives up (review #108).
+  const result = await readMergedConfig()
+    .then((settings) =>
+      updateCopyFrames(
+        {
+          correlationId: msg.correlationId,
+          sourcePageId: msg.sourcePageId,
+          language: msg.language,
+          namespacesEnabled: msg.namespacesEnabled,
+        },
+        settings,
+      ),
+    )
+    .catch((err: unknown) => ({
+      ok: false as const,
+      createdPageIds: [] as string[],
+      pages: undefined,
+      error: err instanceof Error ? err.message : String(err),
+      skippedMissingFont: undefined,
+    }));
   send({
     type: "create-copy-result",
     correlationId: msg.correlationId,

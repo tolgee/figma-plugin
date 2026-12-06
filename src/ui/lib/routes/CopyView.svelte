@@ -91,7 +91,9 @@
   let stage = $state<Stage>("idle");
   let errorMessage = $state<string | null>(null);
   // Which action landed in "error" — so "Try again" retries the right one.
-  let lastFailedAction = $state<"download" | "recreate" | "update">("download");
+  // "download-all": the whole page regardless of the selection (retry after
+  // an Update changed whose frames are in place but untranslated).
+  let lastFailedAction = $state<"download" | "download-all" | "recreate" | "update">("download");
   let fetchProgress = $state<{ loaded: number; total: number | null }>({
     loaded: 0,
     total: null,
@@ -223,10 +225,10 @@
     send({ type: "scroll-to-node", id });
   }
 
-  async function pull(): Promise<void> {
+  async function pull(wholePage = false): Promise<void> {
     const lang = language;
     if (!lang) return;
-    lastFailedAction = "download";
+    lastFailedAction = wholePage ? "download-all" : "download";
     const client = auth.value.client;
     if (!client) {
       stage = "error";
@@ -243,7 +245,7 @@
       // "Download all" has no eager page-wide scan to reuse (removed — it
       // cost a full scan just to show a count nobody could act on), so this
       // is always a fresh scan on click.
-      const targetNodes: NodeInfo[] = hasUserSelection
+      const targetNodes: NodeInfo[] = hasUserSelection && !wholePage
         ? selectedNodes
         : await requestPageConnectedNodes(undefined, (done, total) => {
             pageScanProgress = { done, total };
@@ -445,8 +447,9 @@
           errorMessage = result.error ?? "Failed to update the copy.";
           // The fresh frames are already in place (in the source language);
           // Update changed again would find nothing to replace, so "Try
-          // again" downloads the translations instead (review #108).
-          if (result.framesCommitted) lastFailedAction = "download";
+          // again" downloads the translations — for the WHOLE page, the
+          // replaced frames needn't be the selected ones (review #108).
+          if (result.framesCommitted) lastFailedAction = "download-all";
           return;
         }
         stage = "idle";
@@ -727,7 +730,7 @@
                     stage === "applying" ||
                     stage === "recreating" ||
                     appState.value.scanning}
-                  onclick={pull}
+                  onclick={() => pull()}
                 >
                   {downloadButtonLabel}
                 </Button>
@@ -883,12 +886,15 @@
             <Message variant="error">{errorMessage ?? "Something went wrong."}</Message>
             <Button
               variant="secondary"
-              disabled={lastFailedAction === "download" && appState.value.scanning}
+              disabled={(lastFailedAction === "download" || lastFailedAction === "download-all") &&
+                appState.value.scanning}
               onclick={lastFailedAction === "recreate"
                 ? recreateCopy
                 : lastFailedAction === "update"
                   ? updateFrames
-                  : pull}
+                  : lastFailedAction === "download-all"
+                    ? () => pull(true)
+                    : () => pull()}
             >
               Try again
             </Button>

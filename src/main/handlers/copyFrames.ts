@@ -129,44 +129,47 @@ export async function updateCopyFrames(
   settings: Partial<IgnoreSettings> = {},
 ): Promise<CreateCopyResult> {
   const copyPage = figma.currentPage;
-  const sourcePage = await resolveSourcePage(options.sourcePageId);
-  if (!sourcePage) return { ok: false, createdPageIds: [], error: "The original page no longer exists." };
-  await sourcePage.loadAsync();
-  await copyPage.loadAsync();
-
-  const announce = async (phase: string, current: number, total: number): Promise<void> => {
-    send({ type: "create-copy-progress", correlationId: options.correlationId, current, total, phase });
-    await new Promise<void>((resolve) => setTimeout(resolve, 0));
-  };
-
-  const diff = await diffCopyFrames(sourcePage, copyPage);
-  if (!diff.mappable) {
-    return {
-      ok: false,
-      createdPageIds: [],
-      error: "This copy has no frame mapping (made by an older version) — use Recreate copy.",
-    };
-  }
-
   const skippedMissingFont: string[] = [];
   const fresh: SceneNode[] = [];
-  // Sample values the user set on the frames about to be replaced (language
-  // copies may say "Hello, John" where the source says "Ahoj, Zuzko") —
-  // read BEFORE removal and put back onto the fresh clones by key.
-  const samples = new Map<string, SampleValues>();
-  if (options.language) {
-    for (const pair of diff.changed) {
-      if (!("findAllWithCriteria" in pair.copy)) continue;
-      for (const ref of await collectConnectedKeyRefs(pair.copy)) {
-        if (!ref.paramsValues && !ref.pluralParamValue) continue;
-        const id = nsKeyIndex(ref.ns, ref.key);
-        if (!samples.has(id)) {
-          samples.set(id, { paramsValues: ref.paramsValues, pluralParamValue: ref.pluralParamValue });
+  // Everything inside the try (review #108): a throw anywhere — loading a
+  // page, the diff, reading the old frames — must come back as an error
+  // result right away, not leave the UI's progress bar waiting 5 minutes.
+  try {
+    const sourcePage = await resolveSourcePage(options.sourcePageId);
+    if (!sourcePage) return { ok: false, createdPageIds: [], error: "The original page no longer exists." };
+    await sourcePage.loadAsync();
+    await copyPage.loadAsync();
+
+    const announce = async (phase: string, current: number, total: number): Promise<void> => {
+      send({ type: "create-copy-progress", correlationId: options.correlationId, current, total, phase });
+      await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    };
+
+    const diff = await diffCopyFrames(sourcePage, copyPage);
+    if (!diff.mappable) {
+      return {
+        ok: false,
+        createdPageIds: [],
+        error: "This copy has no frame mapping (made by an older version) — use Recreate copy.",
+      };
+    }
+
+    // Sample values the user set on the frames about to be replaced (language
+    // copies may say "Hello, John" where the source says "Ahoj, Zuzko") —
+    // read BEFORE removal and put back onto the fresh clones by key.
+    const samples = new Map<string, SampleValues>();
+    if (options.language) {
+      for (const pair of diff.changed) {
+        if (!("findAllWithCriteria" in pair.copy)) continue;
+        for (const ref of await collectConnectedKeyRefs(pair.copy)) {
+          if (!ref.paramsValues && !ref.pluralParamValue) continue;
+          const id = nsKeyIndex(ref.ns, ref.key);
+          if (!samples.has(id)) {
+            samples.set(id, { paramsValues: ref.paramsValues, pluralParamValue: ref.pluralParamValue });
+          }
         }
       }
     }
-  }
-  try {
     // Never "Removing the old copy…" here — nothing of the copy as a whole
     // goes away; frames the original lost are dropped under "Updating".
     await announce("updating", 0, 0);
