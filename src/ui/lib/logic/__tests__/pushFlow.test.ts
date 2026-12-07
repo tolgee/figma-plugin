@@ -7,6 +7,7 @@ import {
   buildRelatedKeys,
   canonicalKey,
   defaultResolutions,
+  pushedIndexTexts,
   resolutionKey,
 } from "$ui/lib/logic/pushFlow";
 import type { PushContext } from "$ui/lib/logic/pushFlow";
@@ -49,6 +50,7 @@ const ctx: PushContext = {
   client: {} as TolgeeClient,
   apiUrl: "https://app.tolgee.io",
   apiKey: "test",
+  projectId: null,
   language: "en",
   hasNamespacesEnabled: false,
 };
@@ -513,5 +515,30 @@ describe("buildConnectBackUpdates", () => {
 
     // "web|greeting" ≠ "|greeting" → falls back to the node's own translation.
     expect(updates[0]?.info.translation).toBe("Own");
+  });
+});
+
+describe("pushedIndexTexts", () => {
+  it("uses Tolgee's text, so a key kept on a conflict keeps its server text", () => {
+    // Review #108 (Dima): canvas "Hi there", conflict resolved with KEEP →
+    // Tolgee still says "Hello". The index must learn "Hello", or Connect
+    // offers `greeting` as an exact match for "Hi there".
+    const node = makeNode({ key: "greeting", ns: undefined, characters: "Hi there" });
+    const canonical = new Map([
+      [canonicalKey(node, false), { translation: "Hello", isPlural: false }],
+    ]);
+    expect(pushedIndexTexts([node], canonical, false)).toEqual([
+      { name: "greeting", namespace: null, text: "Hello" },
+    ]);
+  });
+
+  it("leaves out keys without a read-back, and everything when it failed", () => {
+    const read = makeNode({ key: "a", ns: "web" });
+    const unread = makeNode({ key: "b", ns: "web" });
+    const canonical = new Map([[canonicalKey(read, true), { translation: "A", isPlural: false }]]);
+    expect(pushedIndexTexts([read, unread], canonical, true)).toEqual([
+      { name: "a", namespace: "web", text: "A" },
+    ]);
+    expect(pushedIndexTexts([read], null, true)).toEqual([]);
   });
 });

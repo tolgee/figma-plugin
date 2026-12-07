@@ -3,6 +3,7 @@ import { createTolgeeClient } from "../client";
 import {
   connectedKeySig,
   effectiveNs,
+  fetchKeysInfo,
   fetchMissingKeys,
 } from "../keyExistence";
 
@@ -170,5 +171,25 @@ describe("fetchMissingKeys", () => {
       true,
     );
     expect(sentRequest(mock).url).toContain("branch=feature-x");
+  });
+});
+
+describe("fetchKeysInfo", () => {
+  const client = () => createTolgeeClient("https://app.tolgee.io", "test-key");
+
+  it("returns null (couldn't check) when the connection drops instead of throwing", async () => {
+    installFetchMock(async () => {
+      throw new TypeError("Failed to fetch");
+    });
+    await expect(
+      fetchKeysInfo(client(), [{ name: "a", ns: undefined }], "", ["en"], false),
+    ).resolves.toBeNull();
+  });
+
+  it("returns null on an error response", async () => {
+    installFetchMock(async () => errorResponse(500));
+    await expect(
+      fetchKeysInfo(client(), [{ name: "a", ns: undefined }], "", ["en"], false),
+    ).resolves.toBeNull();
   });
 });

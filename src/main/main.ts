@@ -1,13 +1,16 @@
 import { attachBus, on, send } from "$main/bus";
+import { updateCopyFrames } from "$main/handlers/copyFrames";
+import { POST_CLONE_YIELD_BUDGET_MS } from "$main/nodes/yield";
 import {
   checkCopyStaleness,
   type CopyStalenessResult,
+  copyPreflight,
   createCopy,
 } from "$main/handlers/createCopy";
 import { applyTranslations } from "$main/nodes/selection";
 import { cleanUpHighlights, highlightNode } from "$main/nodes/highlight";
 import { clearPrefilledKeys } from "$main/nodes/clearPrefilled";
-import { buildConnectedNodesInfo, scanConnectedNodes } from "$main/nodes/scan";
+import { buildConnectedNodesInfo, collectConnectedKeyRefs, scanConnectedNodes } from "$main/nodes/scan";
 import { type MainComponentNameCache, resolveParentNames } from "$main/nodes/nodeParents";
 import { type KeyParentNames, keyFormatUsesParents } from "$shared/keyFormat";
 import { getSelectionInfo, setNodesData } from "$main/nodes/selection";
@@ -19,6 +22,7 @@ import {
   writeConfig,
 } from "$main/settings";
 import { UI_SIZES } from "$shared/constants";
+import { createPhaseTimer } from "$shared/perf";
 
 // When the manifest's `ui` is a string, Figma injects `__html__`. When it's
 // an object (per-editor UIs), Figma injects `__uiFiles__` instead with one
@@ -56,6 +60,8 @@ let initHandled = false;
 
 async function emitSelection(sendPending = true): Promise<void> {
   const generation = ++scanGeneration;
+  const perf = createPhaseTimer();
+  const startedAt = Date.now();
   const isStale = () => generation !== scanGeneration;
   // Tell the UI a scan is starting so it can show a loader during the
   // (potentially slow) getSelectionInfo() below, not just after it resolves.
@@ -90,6 +96,10 @@ async function emitSelection(sendPending = true): Promise<void> {
     hasUserSelection: figma.currentPage.selection.length > 0,
     total,
   });
+  // One console line per sizeable scan — the "0 writes" is the point: a
+  // selection scan reads only, the prefill suggestion no longer writes.
+  perf.mark("scan", `${total} texts, 0 writes`);
+  if (total >= 100 || Date.now() - startedAt >= 250) console.log(perf.summary("selection"));
 }
 
 // Selection events come in two shapes: a single deliberate click, and rapid
@@ -317,6 +327,12 @@ on("request-page-connected-nodes", async (msg) => {
   });
 });
 
+on("request-page-connected-keys", async (msg) => {
+  await figma.currentPage.loadAsync();
+  const keys = await collectConnectedKeyRefs(figma.currentPage);
+  send({ type: "page-connected-keys-result", correlationId: msg.correlationId, keys });
+});
+
 on("set-nodes-data", async (msg) => {
   const result = await setNodesData(msg.nodes, (done, total) => {
     send({
@@ -398,14 +414,18 @@ on("scroll-to-node", async (msg) => {
 });
 
 on("apply-translations", async (msg) => {
-  const { ok, errors, nodes } = await applyTranslations(msg.updates, (done, total) => {
-    send({
-      type: "apply-translations-progress",
-      correlationId: msg.correlationId,
-      done,
-      total,
-    });
-  });
+  const { ok, errors, nodes } = await applyTranslations(
+    msg.updates,
+    (done, total) => {
+      send({
+        type: "apply-translations-progress",
+        correlationId: msg.correlationId,
+        done,
+        total,
+      });
+    },
+    msg.postClone ? POST_CLONE_YIELD_BUDGET_MS : undefined,
+  );
   // Fresh post-write snapshots ride along for in-place patching — see the
   // matching comment in the `set-nodes-data` handler.
   send({
@@ -454,10 +474,54 @@ on("create-copy", async (msg) => {
   });
 });
 
+on("update-copy-frames", async (msg) => {
+  // Always answer — an unanswered request leaves the progress bar up until
+  // the UI's 5-minute watchdog gives up (review #108).
+  const result = await readMergedConfig()
+    .then((settings) =>
+      updateCopyFrames(
+        {
+          correlationId: msg.correlationId,
+          sourcePageId: msg.sourcePageId,
+          language: msg.language,
+          namespacesEnabled: msg.namespacesEnabled,
+        },
+        settings,
+      ),
+    )
+    .catch((err: unknown) => ({
+      ok: false as const,
+      createdPageIds: [] as string[],
+      pages: undefined,
+      error: err instanceof Error ? err.message : String(err),
+      skippedMissingFont: undefined,
+    }));
+  send({
+    type: "create-copy-result",
+    correlationId: msg.correlationId,
+    ok: result.ok,
+    createdPageIds: result.createdPageIds,
+    pages: result.pages,
+    error: result.error,
+    skippedMissingFont: result.skippedMissingFont,
+  });
+});
+
+on("request-copy-preflight", async (msg) => {
+  const result = await copyPreflight(msg.sourcePageId);
+  send({ type: "copy-preflight-result", correlationId: msg.correlationId, ...result });
+});
+
 on("request-copy-staleness", async (msg) => {
   // A throw here would otherwise vanish (the main bus doesn't wrap handlers)
   // and the UI would wait forever with no banner and no trace — the check
   // must ALWAYS answer, even if only with the failure reason.
+  //
+  // Always a real check, never a remembered answer: a "this copy is fresh"
+  // seed left by Create/Recreate/Update changed was read only on the NEXT
+  // check — possibly after the user edited the source page — and hid the
+  // banner (review #108). The UI already hides the banner itself right after
+  // its own successful Update/Recreate, so nothing needs remembering here.
   let result: CopyStalenessResult;
   try {
     result = await checkCopyStaleness(figma.currentPage);
@@ -470,6 +534,7 @@ on("request-copy-staleness", async (msg) => {
     ok: result.ok,
     missingCount: result.missingCount,
     removedCount: result.removedCount,
+    frames: result.frames,
     error: result.error,
   });
 });

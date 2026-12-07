@@ -1,5 +1,6 @@
 <script lang="ts">
   import { createQuery, useQueryClient } from "@tanstack/svelte-query";
+  import { noteKeysPushed } from "$ui/lib/api/keyIndex";
   import type { FrameScreenshot, NodeInfo, TolgeeConfig } from "$shared/types";
   import { ICON } from "$shared/iconSizes";
   import { appState } from "$ui/lib/stores/app.svelte";
@@ -24,6 +25,7 @@
     buildConnectBackUpdates,
     defaultResolutions,
     fetchCanonicalAfterPush,
+    pushedIndexTexts,
     resolutionKey,
     submitBigMeta,
     submitPush,
@@ -31,6 +33,14 @@
     type PushContext,
   } from "$ui/lib/logic/pushFlow";
   import { settleQuery, type QueryOutcome } from "$ui/lib/logic/queryResult";
+  import {
+    hasFailedSuggestion,
+    persistSuggestedKeys,
+    suggestionAttemptKey,
+    suggestionsToPersist,
+    type SuggestionAttempt,
+    uploadReady,
+  } from "$ui/lib/logic/persistSuggestions";
   import PushConflictItem from "$ui/lib/components/domain/PushConflictItem.svelte";
   import type { PushConflictResolution } from "$ui/lib/logic/pushFlow";
   import ViewHeader from "$ui/lib/components/domain/ViewHeader.svelte";
@@ -121,8 +131,85 @@
   const tagsCacheKey = $derived(configuredTags.join(","));
 
   const selectedNodes = $derived<NodeInfo[]>(appState.value.selectedNodes);
+  // ---- Suggested keys → document --------------------------------------------
+  // The key-prefill suggestion lives only in the UI overlay; the screenshot
+  // capture and the post-push connect-back read keys from pluginData. So the
+  // suggested keys of the selected strings are written first (ONE batched
+  // write), and until that settles those strings stay out of `connectedNodes`
+  // — the diff must never describe keys the document doesn't hold.
+  const pendingSuggestions = $derived(appState.value.pendingSuggestions);
+  let persistingKeys = $state(false);
+  // The last write attempt per node (review #108): a failed write must not
+  // retry in a loop ("Try again" forgets the failures), a CHANGED suggestion
+  // is written again, and a failure stays visible until that node is saved —
+  // another batch succeeding meanwhile doesn't hide it.
+  const persistAttempts = new Map<string, SuggestionAttempt>();
+  // Bumped whenever `persistAttempts` changes (a plain Map isn't reactive).
+  let persistAttemptsVersion = $state(0);
+  $effect(() => {
+    void persistAttemptsVersion; // re-run after "Try again"
+    const pending = pendingSuggestions;
+    const ids = suggestionsToPersist(
+      selectedNodes.map((n) => n.id),
+      pending,
+      persistAttempts,
+    );
+    if (ids.length === 0 || persistingKeys) return;
+    const batch = new Map<string, string>();
+    for (const id of ids) {
+      const s = pending.get(id);
+      if (!s) continue;
+      const attempt = suggestionAttemptKey(id, s);
+      batch.set(id, attempt);
+      persistAttempts.set(id, { attempt, failed: false });
+    }
+    persistingKeys = true;
+    void persistSuggestedKeys(pending, ids).then((r) => {
+      for (const [id, attempt] of batch) {
+        // Only if this is still the node's latest attempt.
+        if (persistAttempts.get(id)?.attempt !== attempt) continue;
+        // Saved → forgotten: the node is no longer pending (App patched the
+        // selection on the same result, before this runs). If its key is
+        // cleared later, the suggestion is pending again and is written
+        // again instead of blocking Upload (review #108).
+        // Only once it's really no longer pending — never a write loop.
+        if (r.ok) {
+          if (!appState.value.pendingSuggestions.has(id)) persistAttempts.delete(id);
+        } else persistAttempts.set(id, { attempt, failed: true });
+      }
+      persistAttemptsVersion++;
+      persistingKeys = false;
+    });
+  });
+  const persistFailed = $derived.by(() => {
+    void persistAttemptsVersion;
+    return hasFailedSuggestion(
+      selectedNodes.map((n) => n.id),
+      pendingSuggestions,
+      persistAttempts,
+    );
+  });
+  const persistError = $derived(
+    persistFailed ? "Couldn't save the suggested key names to the file." : null,
+  );
+  function retryPersist(): void {
+    for (const [id, a] of persistAttempts) if (a.failed) persistAttempts.delete(id);
+    persistAttemptsVersion++;
+  }
+  // Upload waits for the suggested keys (review #108): while they are being
+  // written, or after a failed write, a push would leave those strings out.
+  const canUpload = $derived(
+    uploadReady({
+      persisting: persistingKeys,
+      persistFailed: persistError !== null,
+      selectedIds: selectedNodes.map((n) => n.id),
+      pending: pendingSuggestions,
+    }),
+  );
   const connectedNodes = $derived(
-    selectedNodes.filter((n) => n.key && n.key.trim().length > 0),
+    selectedNodes.filter(
+      (n) => n.key && n.key.trim().length > 0 && !pendingSuggestions.has(n.id),
+    ),
   );
 
   // Stable cache-key inputs for the diff query. We feed a sorted, joined
@@ -160,7 +247,8 @@
     enabled:
       Boolean(auth.value.client) &&
       Boolean(language) &&
-      connectedNodes.length > 0,
+      connectedNodes.length > 0 &&
+      !persistingKeys,
     staleTime: 5 * 1000,
     // Resolves with an outcome instead of rejecting — see `settleQuery`: the
     // svelte-query runes adapter doesn't reliably surface a query's terminal
@@ -267,6 +355,7 @@
       client,
       apiUrl: auth.value.apiUrl,
       apiKey: auth.value.apiKey,
+      projectId: auth.value.projectId ?? null,
       language,
       branch: branch || undefined,
       hasNamespacesEnabled,
@@ -336,6 +425,8 @@
   }
 
   async function startPush(): Promise<void> {
+    // Same gate as the button — no other path may push a partial selection.
+    if (!canUpload) return;
     const ctx = buildContext();
     if (!ctx) {
       errorMessage = "Not connected to Tolgee.";
@@ -547,7 +638,7 @@
         snapshot.diff,
         snapshot.connectedNodes,
         canonical,
-        hasNamespacesEnabled,
+        ctx.hasNamespacesEnabled,
       ),
     });
 
@@ -572,11 +663,30 @@
     ]) {
       void qc.invalidateQueries({ queryKey });
     }
+    // The key index (Connect / auto-connect): patch in the texts Tolgee now
+    // holds for the pushed keys and let the next Connect top the NEW keys up
+    // with one request — not a full reload per push, which ate the shared
+    // rate-limit budget. Tolgee's text, not the canvas text: a key kept on a
+    // conflict still has the server's text. No canonical read-back → nothing
+    // is patched (the index reloads on schedule).
+    // Everything from `ctx` — captured at the Upload click, not read live: a
+    // switch to another page/language mid-push must not file these texts
+    // under the other language's index (review #108).
+    noteKeysPushed(
+      qc,
+      {
+        apiUrl: ctx.apiUrl,
+        projectId: ctx.projectId,
+        language: ctx.language || undefined,
+        branch: ctx.branch,
+      },
+      pushedIndexTexts(snapshot.connectedNodes, canonical, ctx.hasNamespacesEnabled),
+    );
     // Re-pull the project's namespaces: this push may have created a brand-new
     // one server-side, and the namespace picker (Index rows / bulk "Set
     // namespace") must offer it even when no selected node carries it.
     // Best-effort — never blocks the done state.
-    if (hasNamespacesEnabled) void refreshNamespaces(ctx.client);
+    if (ctx.hasNamespacesEnabled) void refreshNamespaces(ctx.client);
     stage = "done";
   }
 
@@ -633,13 +743,28 @@
   />
 
   <div class="flex-1 overflow-auto p-3 space-y-3">
-    {#if connectedNodes.length === 0}
+    {#if persistError}
+      <Message variant="error">{persistError}</Message>
+      <Button size="sm" variant="outline" onclick={retryPersist}>Try again</Button>
+    {:else if persistingKeys}
+      <!-- Suggested key names are being written into the file first (see the
+           effect above) — the strings they belong to join `connectedNodes`
+           only once the write is confirmed. -->
+      <Card>
+        <ProgressBar loaded={0} total={null} label="Saving suggested key names…" />
+      </Card>
+    {:else if connectedNodes.length === 0}
       <!-- Nothing to upload: the selection has no strings connected to a Tolgee
            key (empty frame, all-ignored, or unconnected texts). The diff query
            is gated OFF in that case, and a disabled query reports `isPending`,
            so without this branch the "Computing changes…" card below would spin
            forever. Must stay FIRST so it wins over that pending state. -->
       <Message variant="info">No connected strings to upload.</Message>
+    {:else if stage === "done"}
+      <!-- Before the diff states: a finished upload invalidates the diff query,
+           and a failed or aborted refetch must not replace the success summary
+           with "Failed to fetch remote keys" — the upload itself went through. -->
+      <Message variant="success">{doneSummary}</Message>
     {:else if diffQuery.isPending}
       <Card>
         <ProgressBar
@@ -652,8 +777,6 @@
       <Message variant="error">{diffLoadError}</Message>
     {:else if stage === "error"}
       <Message variant="error">{errorMessage ?? "An error occurred."}</Message>
-    {:else if stage === "done"}
-      <Message variant="success">{doneSummary}</Message>
     {:else if stage === "uploading" || stage === "pushing"}
       <div class="flex flex-col gap-2 rounded-md border border-border p-3">
         <ProgressBar
@@ -879,7 +1002,7 @@
       <Button onclick={backToIndex}>OK</Button>
     {:else if stage === "idle" && diff}
       <Button variant="ghost" onclick={backToIndex}>Cancel</Button>
-      <Button onclick={startPush} disabled={noTextChanges && !screenshotOnlyUpload}>
+      <Button onclick={startPush} disabled={!canUpload || (noTextChanges && !screenshotOnlyUpload)}>
         Upload to Tolgee
       </Button>
     {/if}
